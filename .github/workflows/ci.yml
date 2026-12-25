@@ -16,7 +16,7 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -71,7 +71,7 @@ jobs:
           done
 
   audit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -86,7 +86,7 @@ jobs:
       - run: cargo audit --deny warnings --ignore RUSTSEC-2025-0057
 
   container:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       COMPOSE_FILE: deploy/compose.yaml
       COMPOSE_PROJECT_NAME: anki-smoke

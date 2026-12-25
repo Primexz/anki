@@ -15,7 +15,7 @@ env:
 
 jobs:
   version:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       image: ${{ steps.check.outputs.image }}
     steps:
@@ -169,7 +169,7 @@ jobs:
 
   publish:
     needs: [version, binaries, images]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       packages: write
