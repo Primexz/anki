@@ -485,7 +485,7 @@ class Capture(CaptureCase):
             self.assertIsNone(self.stop(provider, flag="--stop", stop_hook_active=True))
 
 
-class CaptureHints(CaptureCase):
+class ObservedCaptureCase(CaptureCase):
     def observe(self):
         """Forward only to this lab. Record request bodies and keys, never authorization."""
         port = self.lab.port
@@ -529,6 +529,8 @@ class CaptureHints(CaptureCase):
         self.addCleanup(proxy.shutdown)
         return {"ANKI_URL": f"http://127.0.0.1:{proxy.server_port}"}, requests, overrides
 
+
+class CaptureHints(ObservedCaptureCase):
     def linked(self):
         project = self.api("POST", "/projects", {"name": "Ledger"})["id"]
         self.lab.cli("project", "use", project)

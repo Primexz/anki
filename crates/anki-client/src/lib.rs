@@ -16,6 +16,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod capture;
+pub mod git;
 pub use anki_domain::{MAX_TOKEN_BUDGET, budget, markdown_section};
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:7391";
@@ -299,7 +300,7 @@ pub fn project_in(start: &Path) -> Result<Option<String>> {
             None => continue,
         }
     }
-    Ok(None)
+    capture::worktree_project(start)
 }
 
 pub fn project() -> Option<String> {

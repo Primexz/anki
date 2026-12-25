@@ -567,3 +567,112 @@ async fn ranking_before_hydration_skips_discarded_passages_and_tails() {
     assert_eq!(hits["truncated"], true);
     assert!(hits["budget"]["used"].as_u64().unwrap() <= 128);
 }
+
+#[tokio::test]
+async fn reference_metadata_is_scoped_optional_and_charged_at_wire_size() -> anyhow::Result<()> {
+    let db = db().await;
+    let project = add(&db, "local", "match", "水\"\\", Some("p")).await;
+    add(&db, "shared", "match", "shared", None).await;
+    add(&db, "remote", "match", "other", Some("q")).await;
+    let mut input = json!({"query":"match","project":"p","explain":true,"budget":2000});
+    let plain = search(&db, &input).await?;
+    input["include_references"] = json!(false);
+    assert_eq!(search(&db, &input).await?, plain);
+    input["include_references"] = json!(true);
+    let response = search(&db, &input).await?;
+    let hits = response["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["id"], "local");
+    assert_eq!(hits[0]["references"], project["references"]);
+    assert_eq!(hits[1]["id"], "shared");
+    assert!(hits[1].get("references").is_none());
+    let used: usize = hits
+        .iter()
+        .map(|h| (h.to_string().len() + 2).div_ceil(3))
+        .sum();
+    assert_eq!(response["budget"]["used"], used);
+    assert!(used > plain["budget"]["used"].as_u64().unwrap() as usize);
+    for scope in [json!({}), json!({"all_projects":true})] {
+        let mut query = scope;
+        query["include_references"] = json!(true);
+        let result = search(&db, &query).await?;
+        assert!(!result["results"].as_array().unwrap().is_empty());
+        assert!(
+            result["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|h| h.get("references").is_none())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_references_cannot_displace_hits_or_hide_other_references() -> anyhow::Result<()>
+{
+    let db = db().await;
+    for id in ["a", "b", "z"] {
+        add(&db, id, "same", "水🌎", Some("p")).await;
+    }
+    // A malformed list below the limit is a tripwire for eager hydration.
+    let large = json!(vec![json!({"path":"x".repeat(1024)}); 64]);
+    sqlx::query(
+        r#"UPDATE memories SET "references"=CASE id WHEN 'z' THEN ? ELSE '[{}]' END WHERE id!='b'"#,
+    )
+    .bind(large.to_string())
+    .execute(&db)
+    .await?;
+    for budget in [64, 128, 500, 100_000] {
+        let mut input = json!({"project":"p","limit":2,"budget":budget});
+        let plain = search(&db, &input).await?;
+        input["include_references"] = json!(true);
+        let result = search(&db, &input).await?;
+        let hits = result["results"].as_array().unwrap();
+        assert_eq!(hits.len(), plain["results"].as_array().unwrap().len());
+        assert_eq!(hits[0]["id"], "z");
+        assert!(hits.iter().all(|h| h["snippet"] == "水🌎"));
+        if budget == 100_000 {
+            assert_eq!(hits[0]["references"], large);
+        } else {
+            assert!(hits[0].get("references").is_none());
+        }
+        if budget >= 128 {
+            assert_eq!(hits[1]["references"].as_array().unwrap().len(), 2);
+        }
+        let used = result["budget"]["used"].as_u64().unwrap();
+        assert!(used <= budget);
+        assert!(result["results"].to_string().len() <= used as usize * 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_preserves_distant_query_terms_and_the_entire_original_snippet()
+-> anyhow::Result<()> {
+    for (budget, count) in [(128, 1), (500, 1), (2000, 4)] {
+        let db = db().await;
+        // Hook relevance can require both terms. Put the second beyond
+        // the first few words, but within the original excerpt.
+        let body = format!(
+            "quartz {}cobalt {}",
+            "word ".repeat((budget * 3 / count - 320) / 5),
+            "more ".repeat(2000)
+        );
+        for i in 0..count {
+            add(&db, &i.to_string(), "topic", &body, Some("p")).await;
+        }
+        let mut input =
+            json!({"project":"p","query":"quartz cobalt","budget":budget,"explain":true});
+        let plain = search(&db, &input).await?;
+        assert_eq!(plain["results"].as_array().unwrap().len(), count);
+        let snippet = plain["results"][0]["snippet"].as_str().unwrap();
+        assert!(
+            snippet.contains("quartz") && snippet.contains("cobalt"),
+            "{budget}"
+        );
+        input["include_references"] = json!(true);
+        assert_eq!(search(&db, &input).await?, plain);
+    }
+    Ok(())
+}

@@ -4,7 +4,7 @@ use crate::{Db, error::Result};
 use anki_domain::{Importance, Kind, Memory, Status, check_review_text};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, types::Json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 mod discovery;
 #[cfg(test)]
@@ -286,9 +286,12 @@ pub(super) async fn assemble(
         // Defer completed evidence across page boundaries. A top-ranked
         // lexical hit from an earlier review must not consume space needed
         // by pending work further along the postings list.
-        let done: HashSet<String> = sqlx::query_scalar(
-            "SELECT j.memory_id FROM json_each(?1) i CROSS JOIN background_jobs j
-             ON j.memory_id=i.value WHERE j.project_id IS ?2 AND j.due_at IS NULL",
+        // Leave other focus groups intact for their own anchors. Otherwise
+        // an unrelated lexical hit can consume one half of a correction.
+        let deferred: HashMap<String, bool> = sqlx::query_as(
+            "SELECT j.memory_id,j.due_at IS NULL FROM json_each(?1) i CROSS JOIN background_jobs j
+             ON j.memory_id=i.value WHERE j.project_id IS ?2
+               AND (j.due_at IS NULL OR j.hint_group IS NOT NULL)",
         )
         .bind(Json(&page))
         .bind(&root.project_id)
@@ -297,8 +300,12 @@ pub(super) async fn assemble(
         .into_iter()
         .collect();
         page.retain(|id| {
-            if done.contains(id) && !hints.contains(id) {
-                completed.push(id.clone());
+            if let Some(&done) = deferred.get(id)
+                && !hints.contains(id)
+            {
+                if done {
+                    completed.push(id.clone());
+                }
                 false
             } else {
                 true

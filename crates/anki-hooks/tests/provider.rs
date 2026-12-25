@@ -181,10 +181,15 @@ fn serve_with(
     buf.read_exact(&mut body).unwrap();
     assert!(authenticated);
     before_reply();
+    let status = if reply["error"]["code"] == "invalid_request" {
+        "400 Bad Request"
+    } else {
+        "200 OK"
+    };
     let response = reply.to_string();
     write!(
         socket,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     )
     .unwrap();
@@ -548,15 +553,56 @@ fn git_recall(home: &Path) {
     };
     let body = run();
     assert_eq!(body["project_name"], "Demo-Repo");
+    assert_eq!(body["include_references"], true);
     assert!(body.get("project").is_none());
     fs::write(home.join("config.toml"), "[capture]\nenabled=false").unwrap();
     let body = run();
     assert!(body.get("project_name").is_none() && body.get("project").is_none());
-    fs::remove_file(home.join("config.toml")).unwrap();
+    assert!(body.get("include_references").is_none());
     fs::write(root.join(".anki.toml"), "[project]\nid='prj_linked'").unwrap();
     let body = run();
     assert_eq!(body["project"], "prj_linked");
+    assert_eq!(body["include_references"], true);
     assert!(body.get("project_name").is_none());
+    fs::remove_file(home.join("config.toml")).unwrap();
+
+    let hit = json!({"id":"mem_git","revision":4,"title":"Setup","snippet":"Buttons",
+        "explanation":{"importance":"pinned"},"checkout":"forged",
+        "references":[{"path":"private.txt"}]});
+    let legacy = json!({"error":{"code":"invalid_request","message":"Unexpected input field"}});
+    let (output, requests) = exchange(
+        &server,
+        child(home, "run claude", &url),
+        &startup,
+        &[(RECALL, legacy), (RECALL, json!({"results":[hit]}))],
+    );
+    let mut expected = body.clone();
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("include_references");
+    assert_eq!(requests, [body, expected]);
+    let text = context(&output);
+    assert!(text.contains("mem_git") && !text.contains("checkout"));
+    assert!(!text.contains("private.txt") && !home.join("hook-cooldown").exists());
+    let (output, _) = exchange(
+        &server,
+        child(home, "run claude", &url),
+        &startup,
+        &[(RECALL, json!({"results":[hit]}))],
+    );
+    assert!(output.is_null());
+    let mut next = startup.clone();
+    next["session_id"] = json!("next");
+    let (output, _) = exchange(
+        &server,
+        child(home, "run claude", &url),
+        &next,
+        &[(RECALL, json!({"results":[hit]}))],
+    );
+    let text = context(&output);
+    assert!(text.contains("[mem_git r4] checkout=unknown"));
+    assert!(!text.contains("forged") && !text.contains("private.txt"));
 }
 
 fn reversed_recall_responses(home: &Path) {

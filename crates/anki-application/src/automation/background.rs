@@ -4,7 +4,7 @@ mod queue;
 pub(super) use queue::discover;
 
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize, Deserialize)]
 struct Version {
@@ -16,6 +16,79 @@ struct Version {
 enum Check<'a> {
     BeforeLease(i64),
     BeforeApply(&'a str),
+}
+
+#[derive(Default)]
+pub(super) struct Tickets {
+    pub newer: HashSet<String>,
+    pub incomplete: HashSet<String>,
+    retries: HashMap<String, i64>,
+}
+
+// Capturing a correction changes scheduling without changing either
+// revision or graph version. Inspect only this lease and same-scope peers
+// under the writer lock, before any action can delete their tickets.
+async fn tickets(db: &mut Db, review: &str) -> Result<Tickets> {
+    // Overlapping captures can grow a group. Count pending peers once
+    // per distinct group instead of probing them for every leased member.
+    type Row = (String, bool, Option<String>, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "WITH leased AS MATERIALIZED (
+            SELECT j.memory_id,j.generation>r.generation AS newer,j.hint_group,j.project_id
+            FROM background_reviews r CROSS JOIN maintenance_locks l ON l.review_id=r.review_id
+            CROSS JOIN background_jobs j ON j.memory_id=l.memory_id
+            WHERE r.review_id=? AND r.expires_at>unixepoch() AND l.until_at>unixepoch()
+              AND j.project_id IS r.project_id
+              AND (j.generation>r.generation OR j.hint_group IS NOT NULL)
+         ), groups_in_review AS MATERIALIZED (
+            SELECT hint_group,project_id,count(*) AS included FROM leased
+            WHERE NOT newer AND hint_group IS NOT NULL GROUP BY hint_group,project_id
+         ), partial AS MATERIALIZED (
+            SELECT g.hint_group,max(p.due_at) AS latest FROM groups_in_review g
+            CROSS JOIN background_jobs p INDEXED BY background_hints ON p.hint_group=g.hint_group
+            WHERE p.project_id IS g.project_id AND p.due_at IS NOT NULL
+            GROUP BY g.hint_group,g.included HAVING count(*)>g.included
+         )
+         SELECT l.memory_id,l.newer,p.hint_group,p.latest FROM leased l
+         LEFT JOIN partial p ON p.hint_group=l.hint_group",
+    )
+    .bind(review)
+    .fetch_all(db)
+    .await?;
+    let mut tickets = Tickets::default();
+    for (id, newer, group, latest) in rows {
+        if newer {
+            tickets.newer.insert(id);
+        } else if let (Some(group), Some(latest)) = (group, latest) {
+            tickets.incomplete.insert(id);
+            tickets.retries.insert(group, latest);
+        }
+    }
+    Ok(tickets)
+}
+
+impl Tickets {
+    // Rescheduling advances generation. Both the normal completion and
+    // failure paths below then leave the entire pending group together.
+    async fn retry_incomplete(&self, db: &mut Db, review: &str, delay: i64) -> Result<()> {
+        for (group, latest) in &self.retries {
+            sqlx::query(
+                "UPDATE background_jobs INDEXED BY background_hints
+                 SET due_at=max(?1,unixepoch()+?2)
+                 WHERE hint_group=?3 AND due_at IS NOT NULL
+                   AND project_id IS (SELECT project_id FROM background_reviews WHERE review_id=?4)
+                   AND generation<=(SELECT generation FROM background_reviews WHERE review_id=?4
+                                   AND expires_at>unixepoch())",
+            )
+            .bind(latest)
+            .bind(delay)
+            .bind(group)
+            .bind(review)
+            .execute(&mut *db)
+            .await?;
+        }
+        Ok(())
+    }
 }
 
 impl Service {
@@ -137,15 +210,18 @@ impl Service {
             return Err(stale());
         }
         let ids: Vec<_> = versions.into_iter().map(|v| v.id).collect();
+        let tickets = tickets(&mut tx, review_id).await?;
         sqlx::query("UPDATE background_state SET applying=1")
             .execute(&mut *tx)
             .await?;
         let outcome = AUTOMATIC
             .scope(
                 (),
-                actions::apply_proposal(&mut tx, "maintenance", proposal, &ids),
+                actions::apply_proposal(&mut tx, "maintenance", proposal, &ids, &tickets),
             )
             .await?;
+        // A skip or an unrelated edit must not detach a partial group.
+        tickets.retry_incomplete(&mut tx, review_id, DAY).await?;
         // Never consume a new focus hint received while the model was running.
         // Save post-action versions so our own changes do not cause a loop.
         sqlx::query(
@@ -201,6 +277,11 @@ impl Service {
             .serialize(self.writes.admission.read().await)
             .await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let delay = delay_seconds.min(365 * DAY as u64) as i64;
+        tickets(&mut tx, review_id)
+            .await?
+            .retry_incomplete(&mut tx, review_id, delay)
+            .await?;
         // An expired attempt must never push back a replacement worker's job.
         // A failed request delays the whole cluster, not just its anchor.
         sqlx::query(
@@ -214,7 +295,7 @@ impl Service {
                   AND m.revision=v.value->>'revision'
                   AND m.graph_version=v.value->>'graph')",
         )
-        .bind(delay_seconds.min(365 * DAY as u64) as i64)
+        .bind(delay)
         .bind(review_id)
         .execute(&mut *tx)
         .await?;

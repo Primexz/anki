@@ -193,6 +193,7 @@ pub(super) async fn apply_proposal(
     actor: &str,
     proposal: Value,
     ids: &[String],
+    tickets: &super::background::Tickets,
 ) -> Result<Value> {
     let actions = decisions(proposal)?;
     let mut result = json!({"applied":0, "links_created":0, "updated":0, "merged":0, "archived":0});
@@ -200,7 +201,27 @@ pub(super) async fn apply_proposal(
         return Ok(result);
     }
     let plan = Plan::validate(&actions, ids)?;
+    if plan
+        .shared
+        .union(&plan.exclusive)
+        .any(|id| tickets.newer.contains(*id))
+    {
+        return Err(stale());
+    }
+    // Supersession changes the target's status but relies on both notes.
+    // Ordinary links remain reversible even with partial evidence.
+    if plan
+        .exclusive
+        .union(&plan.updates)
+        .any(|id| tickets.incomplete.contains(*id))
+        || plan.edges.iter().any(|(source, _, relation)| {
+            *relation == Relation::Supersedes.as_str() && tickets.incomplete.contains(*source)
+        })
+    {
+        return Err(protected_change("Incomplete focus group"));
+    }
     let memories = snapshots(db, &plan).await?;
+    safety::check_references(db, ids, &actions, &memories).await?;
     safety::check_owner_changes(db, &plan).await?;
     let rewire = safety::Rewire {
         ids,

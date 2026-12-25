@@ -191,8 +191,8 @@ async fn remote(client: &Client, command: Command) -> Result<Value> {
             )
             .await
         }
-        Search(q) => Ok(json!(client.search(&q.body()?).await?)),
-        Recall(q) => Ok(json!(client.recall(&q.body()?).await?)),
+        Search(q) => q.run(client, "/search").await,
+        Recall(q) => q.run(client, "/recall").await,
         History { id, limit, before } => {
             let path = match id {
                 Some(id) => format!("/memories/{}/revisions", segment(&id)?),

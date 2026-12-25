@@ -6,11 +6,14 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
 use uuid::Uuid;
+
+mod enrichment;
+pub use enrichment::enrich_review;
 
 pub fn enabled(home: &Path) -> Result<bool> {
     Ok(mode(home)? != AutomationMode::Off)
@@ -50,50 +53,151 @@ fn has_head(dir: &Path) -> bool {
             .is_ok_and(|m| m.is_file())
 }
 
-fn worktree(root: &Path, marker: &Path) -> Result<bool> {
-    let Some(raw) = read_local(marker, FileKind::GitMarker)
-        .map_err(|_| anyhow::anyhow!("invalid Git marker"))?
+// Git stores relative pointers relative to the file containing them. Reject
+// network paths and symlinks before following any untrusted path component.
+fn git_pointer(file: &Path, prefix: &str) -> Result<Option<PathBuf>> {
+    let Some(raw) =
+        read_local(file, FileKind::GitMarker).map_err(|_| anyhow::anyhow!("invalid Git marker"))?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let Some(target) = raw.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ") else {
-        return Ok(false);
+    let Some(target) = raw.trim_end_matches(['\r', '\n']).strip_prefix(prefix) else {
+        return Ok(None);
     };
-    Ok(!target.trim().is_empty()
-        && !target.chars().any(char::is_control)
-        && !target.contains("://")
-        && !target.starts_with("//")
-        && !target.starts_with(r"\\")
-        && has_head(&root.join(target)))
+    if target.trim().is_empty()
+        || target.chars().any(char::is_control)
+        || target.contains("://")
+        || target.starts_with("//")
+        || target.starts_with(r"\\")
+    {
+        return Ok(None);
+    }
+    let path = file.parent().context("invalid Git marker")?.join(target);
+    let mut checked = PathBuf::new();
+    for component in path.components() {
+        checked.push(component);
+        if !checked.symlink_metadata().is_ok_and(|m| !m.is_symlink()) {
+            return Ok(None);
+        }
+    }
+    Ok(path.canonicalize().ok())
+}
+
+struct Checkout<'a> {
+    root: &'a Path,
+    main: Option<PathBuf>,
+    admin: Option<PathBuf>,
+}
+
+impl Checkout<'_> {
+    // HEAD-only fixtures and unmatched gitfiles can still supply a local
+    // basename, but cannot authorize automatic repository inspection.
+    fn repository_dir(&self) -> Option<PathBuf> {
+        let common = match &self.admin {
+            Some(_) => self.main.as_ref()?.join(".git"),
+            None => self.root.join(".git"),
+        };
+        ["objects", "refs"]
+            .iter()
+            .all(|name| {
+                common
+                    .join(name)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+            })
+            .then_some(common)
+    }
+}
+
+// A gitfile can also represent a submodule or separate Git directory.
+// Only a reciprocal .git/worktrees/<id> registration can share a project.
+fn main_checkout(admin: &Path, marker: &Path) -> Result<Option<PathBuf>> {
+    let Some(common) = admin
+        .parent()
+        .filter(|p| p.ends_with(".git/worktrees"))
+        .and_then(Path::parent)
+    else {
+        return Ok(None);
+    };
+    if !has_head(common)
+        || git_pointer(&admin.join("commondir"), "")?.as_deref() != Some(common)
+        || git_pointer(&admin.join("gitdir"), "")?.as_deref() != Some(marker)
+    {
+        return Ok(None);
+    }
+    Ok(common.parent().map(Path::to_owned))
 }
 
 // An invalid inner marker must not silently select an enclosing repository.
-fn git_root(cwd: &Path) -> Result<Option<&Path>> {
-    for dir in cwd.ancestors() {
-        let marker = dir.join(".git");
+fn git_root(cwd: &Path) -> Result<Option<Checkout<'_>>> {
+    for root in cwd.ancestors() {
+        let marker = root.join(".git");
         let meta = match marker.symlink_metadata() {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         };
-        let valid = if meta.is_dir() {
-            has_head(&marker)
+        let (main, admin) = if meta.is_dir() && has_head(&marker) {
+            (None, None)
+        } else if meta.is_file()
+            && let Some(admin) = git_pointer(&marker, "gitdir: ")?
+            && has_head(&admin)
+        {
+            (main_checkout(&admin, &marker)?, Some(admin))
         } else {
-            meta.is_file() && worktree(dir, &marker)?
+            return Ok(None);
         };
-        return Ok(valid.then_some(dir));
+        return Ok(Some(Checkout { root, main, admin }));
     }
     Ok(None)
+}
+
+/// Return the checkout itself for automatic Git operations from a canonical cwd.
+/// A separate common directory is only valid on the verified worktree side.
+pub(crate) fn inspection_root(cwd: &Path) -> Option<PathBuf> {
+    let repo = git_root(cwd).ok()??;
+    let common = repo.repository_dir()?;
+    if !matches!(common.join("commondir").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+    {
+        return None;
+    }
+    for dir in std::iter::once(&common).chain(repo.admin.as_ref()) {
+        for name in ["config", "config.worktree", "index"] {
+            match dir.join(name).symlink_metadata() {
+                Ok(meta) if meta.is_file() => (),
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                _ => return None,
+            }
+        }
+    }
+    Some(repo.root.to_owned())
+}
+
+/// Only the verified main checkout itself may supply a fallback link.
+pub(crate) fn worktree_project(start: &Path) -> Result<Option<String>> {
+    let Some(main) = git_root(&start.canonicalize()?)?.and_then(|repo| repo.main) else {
+        return Ok(None);
+    };
+    let Some(raw) = read_local(&main.join(".anki.toml"), FileKind::Project)
+        .map_err(|_| anyhow::anyhow!("invalid main checkout project link"))?
+    else {
+        return Ok(None);
+    };
+    let file: crate::ProjectFile =
+        toml::from_str(&raw).map_err(|_| anyhow::anyhow!("invalid main checkout project link"))?;
+    crate::segment(&file.project.id)?;
+    Ok(Some(file.project.id))
 }
 
 /// Callers resolve explicit project links first. Only the safe basename may
 /// leave the machine, never a path or the contents of a worktree marker.
 pub fn project_name(cwd: &Path) -> Result<Option<String>> {
     let cwd = cwd.canonicalize()?;
-    let Some(name) = git_root(&cwd)?
-        .and_then(Path::file_name)
-        .and_then(|n| n.to_str())
-    else {
+    let Some(repo) = git_root(&cwd)? else {
+        return Ok(None);
+    };
+    let root = repo.main.as_deref().unwrap_or(repo.root);
+    let Some(name) = root.file_name().and_then(|n| n.to_str()) else {
         return Ok(None);
     };
     Ok(anki_domain::validate_capture_project_name(name)
@@ -127,6 +231,10 @@ struct Review {
     batch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     send_hints: Option<bool>,
+    // None also covers older reservations that sent the original batch.
+    // An empty vector marks a pending enrichment, before any send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<Vec<enrichment::Generated>>,
     // Older clients left a pending assignment after capture. Never reissue it.
     #[serde(default, rename = "maintenance", skip_serializing)]
     legacy_assignment: bool,
@@ -140,6 +248,11 @@ impl Review {
             && self.turn.as_deref().is_none_or(is_digest)
             && is_digest(&self.scope)
             && self.batch.as_deref().is_none_or(is_digest)
+            && self.git.as_ref().is_none_or(|fields| {
+                self.batch.is_some()
+                    && fields.len() <= 16
+                    && fields.iter().all(enrichment::Generated::valid)
+            })
             && (self.batch.is_some()
                 || (!self.legacy_assignment && self.status != Status::Complete))
     }
@@ -157,13 +270,24 @@ fn digest(parts: &[&[u8]]) -> String {
 fn scope(cwd: &Path) -> Result<String> {
     let cwd = cwd.canonicalize()?;
     ensure!(cwd.is_dir(), "invalid review directory");
+    let repo = git_root(&cwd)?;
     if let Some(id) = project_in(&cwd)? {
+        // A project link can span clones, but review evidence belongs to one checkout.
+        if let Some(repo) =
+            repo.filter(|repo| repo.main.is_some() || repo.repository_dir().is_some())
+        {
+            return Ok(digest(&[
+                b"worktree",
+                id.as_bytes(),
+                repo.root.as_os_str().as_encoded_bytes(),
+            ]));
+        }
         return Ok(digest(&[b"project", id.as_bytes()]));
     }
     // A non-repository directory is only a local nonce boundary. It can never
     // be used to select a project for a write.
-    let (kind, path) = match git_root(&cwd)? {
-        Some(root) => ("git", root),
+    let (kind, path) = match repo {
+        Some(repo) => ("git", repo.root),
         None => ("directory", cwd.as_path()),
     };
     Ok(digest(&[
@@ -289,6 +413,7 @@ fn retire(reviews: &mut Vec<Review>, session: &str) {
     reviews.retain(|r| r.session != session || r.turn.is_some());
     for r in reviews.iter_mut().filter(|r| r.session == session) {
         r.status = Status::Superseded;
+        r.git = None;
     }
 }
 
@@ -383,6 +508,7 @@ fn start(
             status: initial,
             batch: None,
             send_hints: None,
+            git: None,
             legacy_assignment: false,
         });
         Ok(Some(id))
@@ -399,6 +525,16 @@ fn current(reviews: &mut [Review], id: Uuid) -> Result<&mut Review> {
 /// Reserve the digest under the same lock as completion. An interrupted save
 /// can retry identical bytes, but a reservation alone never satisfies Stop.
 pub fn validate_review(home: &Path, review_id: Uuid, cwd: &Path, batch: &[u8]) -> Result<()> {
+    reserve_review(home, review_id, cwd, batch, false).map(|_| ())
+}
+
+fn reserve_review(
+    home: &Path,
+    review_id: Uuid,
+    cwd: &Path,
+    batch: &[u8],
+    enrich: bool,
+) -> Result<Option<Vec<enrichment::Generated>>> {
     let scope = scope(cwd)?;
     let hash = digest(&[batch]);
     edit(home, |reviews, _| {
@@ -412,8 +548,13 @@ pub fn validate_review(home: &Path, review_id: Uuid, cwd: &Path, batch: &[u8]) -
                 "missing review reservation"
             );
             review.batch = Some(hash);
+            review.git = enrich.then(Vec::new);
         }
-        Ok(())
+        ensure!(
+            enrich || !review.git.as_ref().is_some_and(Vec::is_empty),
+            "pending review enrichment"
+        );
+        Ok(review.git.clone())
     })
 }
 

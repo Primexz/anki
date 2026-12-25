@@ -178,6 +178,11 @@ pub async fn openapi() -> Json<Value> {
         }
         if matches!(op, "search" | "recall") {
             let schema = &mut body["content"]["application/json"]["schema"];
+            schema["additionalProperties"] = json!(false);
+            schema["properties"]["include_references"] = json!({
+                "type":"boolean","default":false,
+                "description":"Include complete references on matching project hits using only tokens left after rendering snippets. Shared and all-project results omit them."
+            });
             schema["properties"]["budget"]["maximum"] = json!(crate::api::MAX_SEARCH_BUDGET);
             schema["properties"]["project_name"] = json!({
                 "type":"string","minLength":1,"maxLength":128,
@@ -277,7 +282,7 @@ pub async fn openapi() -> Json<Value> {
                     "next_cursor":{"type":["string","null"],"minLength":1,"description":"Pass unchanged as cursor for the next page."}
                 }
             }}}),
-            "status" | "recall" => {
+            "status" | "recall" | "search" => {
                 let mut schema = json!({
                     "type":"object","required":["maintenance","capture","background_maintenance"],
                     "properties":{
@@ -286,11 +291,23 @@ pub async fn openapi() -> Json<Value> {
                         "background_maintenance":{"type":"boolean","const":true,"description":"The server supports owner-configured background review."}
                     }
                 });
+                if op == "search" {
+                    schema = json!({"type":"object","properties":{},"required":[]});
+                }
                 if op == "status" {
                     for key in ["version", "api_version", "status", "actor"] {
                         schema["required"].as_array_mut().unwrap().push(json!(key));
                         schema["properties"][key] = json!({"type":"string"});
                     }
+                } else {
+                    schema["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("results"));
+                    schema["properties"]["results"] = json!({"type":"array","items":{
+                        "type":"object","required":["id","revision","title","snippet"],
+                        "properties":properties("id revision title snippet references")
+                    }});
                 }
                 json!({"application/json":{"schema":schema}})
             }

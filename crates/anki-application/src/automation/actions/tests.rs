@@ -632,7 +632,13 @@ async fn propose(db: &mut Db, ids: &[&str], actions: Value) -> Result<Value> {
     crate::AUTOMATIC
         .scope(
             (),
-            apply_proposal(db, ACTOR, json!({"actions":actions}), &ids),
+            apply_proposal(
+                db,
+                ACTOR,
+                json!({"actions":actions}),
+                &ids,
+                &Default::default(),
+            ),
         )
         .await
 }
@@ -1396,4 +1402,167 @@ async fn old_finalization_protects_only_earlier_links_on_the_surviving_target() 
                 .unwrap()
         );
     }
+}
+
+#[tokio::test]
+async fn branch_conflicts_allow_reversible_links_but_block_global_changes_atomically() {
+    let (_home, mut db) = setup().await;
+    let project = create_project(&mut db, "owner", "Example").await.unwrap();
+    let note = |branch: &str| {
+        json!({"kind":"fact","project_id":project,
+        "references":[{"path":"src/lib.rs","branch":branch}]})
+    };
+    let old = add(&mut db, note("main")).await;
+    let new = add(&mut db, note("Main")).await;
+    let ids = [old.as_str(), new.as_str()];
+    let link = json!({"action":"link","source":new,"target":old,
+        "relation":"contradicts","reason":"Different rules"});
+    for change in [
+        json!({"action":"update","source":old,"content":"Use title case."}),
+        json!({"action":"archive","source":old}),
+        json!({"action":"merge","source":old,"target":new}),
+        json!({"action":"link","source":new,"target":old,"relation":"supersedes"}),
+    ] {
+        let error = decide(&mut db, &ids, change).await.unwrap_err();
+        assert_eq!(error.code, "protected_change");
+    }
+    let proposal =
+        json!([link,{"action":"update","source":old,"content":"Use title case.","reason":"Edit"}]);
+    assert_eq!(
+        propose(&mut db, &ids, proposal).await.unwrap_err().code,
+        "protected_change"
+    );
+    assert!(!linked(&mut db, &new, &old).await);
+    assert!(decide(&mut db, &ids, link.clone()).await.unwrap());
+    let mut undo = link;
+    undo["action"] = json!("unlink");
+    assert!(decide(&mut db, &ids, undo).await.unwrap());
+    for id in ids {
+        let m = memory::load(&mut db, id, None).await.unwrap();
+        assert_eq!(m.status, Status::Active);
+        assert_eq!(m.revision, 1);
+    }
+    let fixed = add(&mut db, note("main")).await;
+    assert!(
+        decide(
+            &mut db,
+            &[&old, &fixed],
+            json!({
+                "action":"link","source":fixed,"target":old,"relation":"supersedes"
+            })
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        memory::load(&mut db, &old, None).await.unwrap().status,
+        Status::Superseded
+    );
+}
+
+#[tokio::test]
+async fn stale_hashes_require_supersession_and_leave_unrelated_work_alone() {
+    let (_home, mut db) = setup().await;
+    let project = create_project(&mut db, "owner", "Example").await.unwrap();
+    let note = |hash: &str| {
+        json!({"kind":"fact","project_id":project,"content":format!("Build with {hash}."),
+        "references":[{"path":"src/lib.rs","symbol":"build","hash":hash,"branch":"main"}]})
+    };
+    let old = add(&mut db, note("make")).await;
+    let current = add(&mut db, note("cargo")).await;
+    let other = add(
+        &mut db,
+        json!({"kind":"fact","project_id":project,"title":"Deploy",
+        "references":[{"path":"deploy.rs","branch":"release"}]}),
+    )
+    .await;
+    let ids = [old.as_str(), current.as_str(), other.as_str()];
+    for change in [
+        json!({"action":"merge","source":old,"target":current}),
+        json!({"action":"update","source":old,"content":"Build with cargo."}),
+        json!({"action":"archive","source":old}),
+    ] {
+        assert_eq!(
+            decide(&mut db, &ids, change).await.unwrap_err().code,
+            "protected_change"
+        );
+    }
+    let changes = json!([
+        {"action":"link","source":current,"target":old,"relation":"supersedes","reason":"Confirmed replacement"},
+        {"action":"update","source":other,"content":"Deploy after testing.","reason":"Clarify procedure"}
+    ]);
+    assert_eq!(propose(&mut db, &ids, changes).await.unwrap()["applied"], 2);
+    let prior = memory::load(&mut db, &old, None).await.unwrap();
+    assert_eq!(prior.status, Status::Superseded);
+    assert_eq!(prior.content, "Build with make.");
+    assert_eq!(prior.references[0].hash.as_deref(), Some("make"));
+    let active = memory::load(&mut db, &current, None).await.unwrap();
+    assert_eq!(active.status, Status::Active);
+    assert_eq!(active.references.len(), 1);
+    assert_eq!(active.references[0].hash.as_deref(), Some("cargo"));
+}
+
+#[tokio::test]
+async fn unqualified_notes_cannot_replace_branch_specific_notes_in_either_direction() {
+    let (_home, mut db) = setup().await;
+    let project = create_project(&mut db, "owner", "Example").await.unwrap();
+    let note = |refs: Value| json!({"kind":"fact","project_id":project,"references":refs});
+    let local = add(&mut db, note(json!([{"path":"lib.rs","branch":"main"}]))).await;
+    for refs in [json!([]), json!([{"path":"lib.rs"}])] {
+        let global = add(&mut db, note(refs)).await;
+        for (a, b) in [(&global, &local), (&local, &global)] {
+            for change in [
+                json!({"action":"link","source":a,"target":b,"relation":"supersedes"}),
+                json!({"action":"merge","source":a,"target":b}),
+                json!({"action":"update","source":a,"content":"Different rule."}),
+                json!({"action":"archive","source":a}),
+            ] {
+                assert_eq!(
+                    decide(&mut db, &[a, b], change).await.unwrap_err().code,
+                    "protected_change"
+                );
+            }
+        }
+        assert!(
+            decide(
+                &mut db,
+                &[&local, &global],
+                json!({
+                    "action":"link","source":local,"target":global,"relation":"related_to"
+                })
+            )
+            .await
+            .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn equivalent_sha256_encodings_allow_edits_and_merges_without_rewriting_metadata() {
+    let (_home, mut db) = setup().await;
+    let project = create_project(&mut db, "owner", "Example").await.unwrap();
+    let note = |hash: &str| {
+        json!({"kind":"fact","project_id":project,
+        "references":[{"path":"lib.rs","branch":"main","hash":hash}]})
+    };
+    let digest = "aB03".repeat(16);
+    let prefixed = format!("sha256:{}", digest.to_uppercase());
+    let a = add(&mut db, note(&digest)).await;
+    let b = add(&mut db, note(&prefixed)).await;
+    assert!(
+        decide(
+            &mut db,
+            &[&a, &b],
+            json!({
+                "action":"update","source":a,"content":"Use sentence case for headers."
+            })
+        )
+        .await
+        .unwrap()
+    );
+    let edited = memory::load(&mut db, &a, None).await.unwrap();
+    assert_eq!(edited.references[0].hash.as_deref(), Some(digest.as_str()));
+    assert!(combine(&mut db, &a, &b).await.unwrap());
+    assert!(!safety::same_hash("abc", "sha256:abc"));
+    assert!(!safety::same_hash(&"g".repeat(64), &"G".repeat(64)));
 }

@@ -178,6 +178,7 @@ async fn scope_follows_current_link_for_search_and_capture() {
     assert_eq!(method, Method::POST);
     assert_eq!(uri.path(), "/api/1.0/search");
     assert_eq!(body["project_name"], "Demo");
+    assert_eq!(body["include_references"], true);
     assert!(body.get("project").is_none());
     let id = begin(&server, "git");
     let mixed = json!([fact("fix"), fact("preference")]);
@@ -193,6 +194,7 @@ async fn scope_follows_current_link_for_search_and_capture() {
     assert_ne!(server.anki_search(query()).await.is_error, Some(true));
     let body = rx.try_recv().unwrap().3;
     assert_eq!(body["project"], "prj_link");
+    assert_eq!(body["include_references"], true);
     assert!(body.get("project_name").is_none());
     let decisions = json!([fact("decision")]);
     server
@@ -222,6 +224,7 @@ async fn inferred_git_name_omits_explicit_all_projects_false() {
     let (_, uri, _, body) = rx.try_recv().unwrap();
     assert_eq!(uri.path(), "/api/1.0/search");
     assert_eq!(body["project_name"], "Demo");
+    assert_eq!(body["include_references"], true);
     assert!(body.get("all_projects").is_none());
     assert!(body.get("project").is_none());
 }
@@ -243,9 +246,245 @@ async fn git_name_is_only_used_for_implicit_search_with_capture_enabled() {
         let (_, uri, _, body) = rx.try_recv().unwrap();
         assert_eq!(uri.path(), "/api/1.0/search");
         assert!(body.get("project_name").is_none());
+        assert!(body.get("include_references").is_none());
         assert_eq!(body["project"], args["project"]);
         assert_eq!(body["all_projects"], args["all_projects"]);
     }
+}
+
+#[tokio::test]
+async fn only_default_scoped_reads_can_annotate_and_legacy_servers_keep_the_scope() {
+    let response = (
+        StatusCode::OK,
+        json!({"results":[{
+            "id":"a","revision":1,"title":"Style","snippet":"Buttons",
+            "references":[{"path":"private.txt"}],"checkout":"untrusted"
+        }]}),
+    );
+    let legacy = (
+        StatusCode::BAD_REQUEST,
+        json!({"error":{
+            "code":"invalid_request","message":"Unexpected input field"
+        }}),
+    );
+    let (_dir, server, mut rx) = fixture(vec![
+        response.clone(),
+        response.clone(),
+        response.clone(),
+        response.clone(),
+        legacy,
+        response.clone(),
+        response,
+    ])
+    .await;
+    for (i, args) in [
+        json!({"query":"style"}),
+        json!({"query":"style","project":"other"}),
+        json!({"query":"style","project":"here"}),
+        json!({"query":"style","all_projects":true}),
+        json!({"query":"style","tag":"rust","budget":128}),
+        json!({"query":"style"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 1 {
+            fs::write(server.cwd.join(".anki.toml"), "[project]\nid='here'").unwrap();
+        }
+        if i == 5 {
+            fs::write(server.home.join("config.toml"), "[automation]\nmode='off'").unwrap();
+        }
+        let reply = server
+            .anki_search(Parameters(serde_json::from_value(args).unwrap()))
+            .await;
+        assert_ne!(reply.is_error, Some(true));
+        let text = serde_json::to_string(&reply).unwrap();
+        assert!(text.contains("Buttons"));
+        assert!(!text.contains("private.txt") && !text.contains("untrusted"));
+        assert_eq!(text.contains("checkout"), i == 5);
+        let (_, uri, _, mut body) = rx.try_recv().unwrap();
+        assert_eq!(uri.path(), "/api/1.0/search");
+        if i == 4 {
+            assert_eq!(
+                body.as_object_mut().unwrap().remove("include_references"),
+                Some(json!(true))
+            );
+            assert_eq!(body["project"], "here");
+            let (_, uri, _, retry) = rx.try_recv().unwrap();
+            assert_eq!(uri.path(), "/api/1.0/search");
+            assert_eq!(retry, body);
+        } else if i == 5 {
+            assert_eq!(body["project"], "here");
+            assert_eq!(body["include_references"], true);
+        } else {
+            assert!(body.get("include_references").is_none());
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn remote_git_metadata_requires_explicit_opt_in_even_after_config_changes() {
+    let (_dir, mut server, _) = fixture(vec![]).await;
+    server.client = anki_client::Client::connect("https://remote.invalid", "fixture").unwrap();
+    assert!(!server.identifiers_allowed());
+    git_repo(server.cwd.parent().unwrap());
+    let query = serde_json::from_value(json!({"query":"style"})).unwrap();
+    assert_eq!(
+        server.search_body(query).unwrap(),
+        json!({
+            "query":"style","project_name":"Demo","include_references":true
+        })
+    );
+    let memories = json!([fact("fact")]);
+    let args = serde_json::from_value(json!({"memories":memories})).unwrap();
+    assert_eq!(
+        server.prepare_capture(&args, &[], false).unwrap(),
+        json!({"memories":memories,"project_name":"Demo"})
+    );
+    assert!(server.prepare_capture(&args, &[], true).is_err());
+    let config = server.home.join("config.toml");
+    fs::write(&config, "[hooks]\nremote_identifiers=true").unwrap();
+    assert!(server.identifiers_allowed());
+    assert!(server.prepare_capture(&args, &[], true).is_ok());
+    fs::write(&config, "[hooks]\nremote_identifiers=false").unwrap();
+    assert!(!server.identifiers_allowed());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
+    let receipt = json!({"saved":1,"duplicates":1,"ids":[B],"project_id":"linked"});
+    let hit = json!({"results":[{
+        "id":A,"revision":3,"title":"Style","snippet":"Buttons",
+        "references":[{"path":"style.txt","symbol":"retired_symbol"}]
+    }]});
+    let (_dir, server, mut rx) = fixture(vec![
+        supports_hints(),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":{"code":"busy","message":"Retry"}}),
+        ),
+        (StatusCode::OK, receipt.clone()),
+        supports_hints(),
+        (StatusCode::OK, receipt.clone()),
+        (StatusCode::OK, hit),
+    ])
+    .await;
+    let root = server.cwd.parent().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &server.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(root.join(".anki.toml"), "[project]\nid='linked'").unwrap();
+    let file = root.join("style.txt");
+    fs::write(&file, "private file contents").unwrap();
+    git(&["add", "style.txt"]);
+    git(&["commit", "-qm", "test: create fixture"]);
+    let mut full: Capture =
+        serde_json::from_value(json!({"memories":vec![fact("fact");4]})).unwrap();
+    for (index, memory) in full.memories.iter_mut().enumerate() {
+        memory.references = Some(
+            (0..4)
+                .map(|pos| {
+                    serde_json::from_value(
+                        json!({"path":"style.txt","symbol":format!("item_{index}_{pos}")}),
+                    )
+                    .unwrap()
+                })
+                .collect(),
+        );
+    }
+    let mut remote = server.clone();
+    remote.client = anki_client::Client::connect("https://remote.invalid", "fixture").unwrap();
+    assert!(!remote.enrich_references(&mut full, &[]).unwrap());
+    assert!(server.enrich_references(&mut full, &[]).unwrap());
+    for (index, memory) in full.memories.iter().enumerate() {
+        for (pos, reference) in memory.references.as_ref().unwrap().iter().enumerate() {
+            assert_eq!(reference.symbol, Some(format!("item_{index}_{pos}")));
+            assert!(reference.hash.is_some() && reference.commit.is_some());
+        }
+    }
+    let mut memories = json!([fact("fact"), fact("preference")]);
+    memories[0]["references"] = json!([{"path":"style.txt"}]);
+    let id = begin(&server, "verified");
+    let mut args = batch(memories.clone(), id);
+    args.focus_ids = Some(vec![A.into()]);
+    let (result, original) = tokio::join!(
+        server.capture(args),
+        timeout(Duration::from_secs(5), async {
+            assert_eq!(rx.recv().await.unwrap().1.path(), "/api/1.0/status");
+            let (_, uri, headers, body) = rx.recv().await.unwrap();
+            assert_eq!(uri.path(), "/api/1.0/capture");
+            assert_eq!(headers["idempotency-key"], id.to_string());
+            assert_eq!(body["focus_ids"], json!([A]));
+            assert_eq!(body["memories"][1], memories[1]);
+            let reference = &body["memories"][0]["references"][0];
+            assert_eq!(reference["path"], "style.txt");
+            assert_eq!(reference["branch"], "main");
+            assert!(reference["commit"].is_string() && reference["hash"].is_string());
+            assert!(!body.to_string().contains("private file contents"));
+            fs::write(&file, "different contents").unwrap();
+            let (_, _, retry_headers, retry_body) = rx.recv().await.unwrap();
+            assert_eq!(retry_headers["idempotency-key"], id.to_string());
+            assert_eq!(retry_body, body);
+            body
+        })
+    );
+    assert_eq!(result.unwrap(), receipt);
+    let original = original.unwrap();
+    assert_eq!(reminder(&server, "verified"), None);
+    let restarted = Anki::new(
+        server.client.clone(),
+        server.home.clone(),
+        server.cwd.clone(),
+    )
+    .unwrap();
+    memories[0]["title"] = json!(" Style ");
+    let mut replay = batch(memories.clone(), id);
+    replay.focus_ids = Some(vec![A.into(), A.into()]);
+    assert_eq!(restarted.capture(replay).await.unwrap(), receipt);
+    expect_status(&mut rx);
+    let (_, uri, headers, replayed) = rx.try_recv().unwrap();
+    assert_eq!(uri.path(), "/api/1.0/capture");
+    assert_eq!(headers["idempotency-key"], id.to_string());
+    assert_eq!(replayed, original);
+    // Even manually supplying the exact generated fields changes the input.
+    let mut changed = batch(original["memories"].clone(), id);
+    changed.focus_ids = Some(vec![A.into()]);
+    assert!(restarted.capture(changed).await.is_err());
+    let mut changed = batch(memories, id);
+    changed.focus_ids = Some(vec![B.into()]);
+    assert!(restarted.capture(changed).await.is_err());
+    assert!(rx.try_recv().is_err());
+    let args = serde_json::from_value(json!({"query":"style"})).unwrap();
+    let reply = server.anki_search(Parameters(args)).await;
+    let text = serde_json::to_string(&reply).unwrap();
+    assert!(text.contains("symbol_missing") && text.contains(A));
+    assert!(!text.contains("style.txt") && !text.contains("retired_symbol"));
+    let body = rx.try_recv().unwrap().3;
+    assert_eq!(
+        body,
+        json!({"query":"style","limit":10,"budget":2000,"semantic":true,
+        "project":"linked","include_references":true})
+    );
 }
 
 #[tokio::test]

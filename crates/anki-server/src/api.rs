@@ -25,7 +25,36 @@ use std::{
 use uuid::Uuid;
 
 pub const MAX_SEARCH_BUDGET: u64 = anki_domain::MAX_TOKEN_BUDGET as u64;
-pub const SEARCH_FIELDS: &str = "query project project_name all_projects limit budget tag kind file symbol branch explain semantic startup";
+pub const SEARCH_FIELDS: &str = "query project project_name all_projects limit budget tag kind file symbol branch explain semantic startup include_references";
+
+// Reject ambiguous scope and opt-in fields before Value collapses duplicate
+// keys. Search and recall accept only flat objects.
+fn search_body(bytes: &[u8]) -> Result<Value> {
+    use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
+    struct Search;
+    impl<'de> Visitor<'de> for Search {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a search object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(M::Error::custom("Repeated search field"));
+                }
+            }
+            Ok(Value::Object(fields))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let malformed = |_| Error::invalid("Invalid search request");
+    let input = de.deserialize_map(Search).map_err(malformed)?;
+    de.end().map_err(malformed)?;
+    Ok(input)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -561,6 +590,8 @@ async fn dispatch(app: App, endpoint: Endpoint, request: Request) -> Result<Resp
             }
             input = if route == Domain(Write(Mutation::Capture)) {
                 anki_application::parse_capture_json(&bytes)?
+            } else if matches!(route, Domain(Operation::Search | Operation::Recall)) {
+                search_body(&bytes)?
             } else {
                 serde_json::from_slice(&bytes).map_err(|_| Error::invalid("Invalid JSON"))?
             };

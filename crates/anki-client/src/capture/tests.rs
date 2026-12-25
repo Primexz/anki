@@ -10,6 +10,189 @@ fn git_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn repository(root: &Path) -> Result<PathBuf> {
+    let common = root.join(".git");
+    git_dir(&common)?;
+    fs::create_dir_all(common.join("objects"))?;
+    fs::create_dir_all(common.join("refs/heads"))?;
+    Ok(common)
+}
+
+// Build Git's on-disk registration in a disposable repository without
+// invoking Git, inheriting its configuration or executing hooks.
+fn linked_checkout(main: &Path, root: &Path) -> Result<PathBuf> {
+    let common = repository(main)?;
+    let name = root.file_name().unwrap().to_str().unwrap();
+    let admin = common.join("worktrees").join(name);
+    fs::create_dir_all(&admin)?;
+    fs::write(admin.join("HEAD"), format!("ref: refs/heads/{name}\n"))?;
+    fs::create_dir_all(root)?;
+    let marker = root.join(".git");
+    fs::write(&marker, format!("gitdir: {}\n", admin.display()))?;
+    fs::write(admin.join("commondir"), "../..\n")?;
+    fs::write(admin.join("gitdir"), format!("{}\n", marker.display()))?;
+    Ok(admin)
+}
+
+#[test]
+fn inspection_stops_at_untrusted_inner_markers() -> Result<()> {
+    let tmp = tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let main = base.join("main");
+    let inner = main.join("inner");
+    let marker = inner.join(".git");
+    assert_eq!(inspection_root(&base), None);
+    let common = repository(&main)?;
+    fs::create_dir(&inner)?;
+    assert_eq!(inspection_root(&inner).as_ref(), Some(&main));
+    git_dir(&marker)?;
+    assert_eq!(project_name(&inner)?.as_deref(), Some("inner"));
+    assert_eq!(inspection_root(&inner), None);
+    fs::remove_file(marker.join("HEAD"))?;
+    fs::remove_dir(&marker)?;
+    fs::write(&marker, "gitdir: ../.git")?;
+    assert_eq!(inspection_root(&inner), None);
+    fs::write(&marker, "gitdir: missing")?;
+    assert_eq!(inspection_root(&inner), None);
+    fs::remove_file(&marker)?;
+    let admin = linked_checkout(&main, &inner)?;
+    assert_eq!(inspection_root(&inner).as_ref(), Some(&inner));
+    fs::write(common.join("commondir"), ".")?;
+    assert_eq!(inspection_root(&main), None);
+    assert_eq!(inspection_root(&inner), None);
+    fs::remove_file(common.join("commondir"))?;
+    #[cfg(unix)]
+    for path in [
+        common.join("config"),
+        admin.join("config.worktree"),
+        admin.join("index"),
+    ] {
+        std::os::unix::fs::symlink(common.join("HEAD"), &path)?;
+        assert_eq!(inspection_root(&inner), None);
+        fs::remove_file(path)?;
+    }
+    fs::remove_file(admin.join("gitdir"))?;
+    assert_eq!(inspection_root(&inner), None);
+    Ok(())
+}
+
+#[test]
+fn real_clones_with_the_same_link_cannot_exchange_reviews() -> Result<()> {
+    let tmp = tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let home = base.join("home");
+    let first = base.join("one/repo");
+    let other = base.join("two/repo");
+    for root in [&first, &other] {
+        repository(root)?;
+        fs::write(root.join(".anki.toml"), "[project]\nid='shared'")?;
+    }
+    let child = first.join("src");
+    fs::create_dir(&child)?;
+    let id = begin(&home, "codex", "session", None, &child)?;
+    assert!(validate_review(&home, id, &other, EMPTY).is_err());
+    assert_eq!(
+        request_reminder(&home, "codex", "session", None, &other)?,
+        None
+    );
+    validate_review(&home, id, &first, EMPTY)?;
+    Ok(())
+}
+
+#[test]
+fn linked_checkouts_share_project_but_isolate_receipts() -> Result<()> {
+    let tmp = tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let home = base.join("home");
+    let main = base.join("repos/Main Repo");
+    let first = base.join("first");
+    let second = base.join("second");
+    let child = first.join("src");
+    linked_checkout(&main, &first)?;
+    linked_checkout(&main, &second)?;
+    fs::create_dir(&child)?;
+    fs::write(base.join("repos/.anki.toml"), "[project]\nid='unrelated'")?;
+    assert_eq!(project_in(&child)?, None);
+    assert_eq!(project_name(&child)?.as_deref(), Some("Main Repo"));
+    assert_eq!(project_name(&second)?.as_deref(), Some("Main Repo"));
+    let link = "[project]\nid='shared_id'";
+    fs::write(main.join(".anki.toml"), link)?;
+    assert_eq!(worktree_project(&child)?.as_deref(), Some("shared_id"));
+    fs::write(first.join(".anki.toml"), link)?;
+    fs::write(second.join(".anki.toml"), link)?;
+    let id = begin(&home, "codex", "session", None, &child)?;
+    for other in [&second, &main] {
+        assert!(validate_review(&home, id, other, EMPTY).is_err());
+        assert_eq!(
+            request_reminder(&home, "codex", "session", None, other)?,
+            None
+        );
+    }
+    validate_review(&home, id, &first, EMPTY)?;
+    fs::write(child.join(".anki.toml"), "[project]\nid='override'")?;
+    assert_eq!(project_in(&child)?.as_deref(), Some("override"));
+    assert!(validate_review(&home, id, &child, EMPTY).is_err());
+    fs::remove_file(first.join(".anki.toml"))?;
+    assert_eq!(project_in(&first)?.as_deref(), Some("shared_id"));
+    validate_review(&home, id, &first, EMPTY)?;
+    let raw = fs::read_to_string(home.join(STATE))?;
+    for private in ["first", "Main Repo", "shared_id", base.to_str().unwrap()] {
+        assert!(!raw.contains(private));
+    }
+    Ok(())
+}
+
+#[test]
+fn inheritance_requires_reciprocal_local_registration_and_safe_link() -> Result<()> {
+    let tmp = tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let main = base.join(".private");
+    let root = base.join("topic");
+    let admin = linked_checkout(&main, &root)?;
+    let marker = root.join(".git");
+    let link = main.join(".anki.toml");
+    fs::write(&marker, "gitdir: ../.private/.git/worktrees/topic\n")?;
+    fs::write(admin.join("gitdir"), "../../../../topic/.git\n")?;
+    assert_eq!(project_name(&root)?, None);
+    for invalid in ["[project]\nid='../bad'".to_owned(), "x".repeat(16385)] {
+        fs::write(&link, invalid)?;
+        let err = worktree_project(&root).unwrap_err();
+        assert!(!format!("{err:#}").contains(".private"));
+    }
+    fs::write(&link, "[project]\nid='valid'")?;
+    assert_eq!(worktree_project(&root)?.as_deref(), Some("valid"));
+    for (name, wrong) in [("commondir", ".."), ("gitdir", "../../HEAD")] {
+        let file = admin.join(name);
+        let original = fs::read(&file)?;
+        fs::remove_file(&file)?;
+        assert_eq!(worktree_project(&root)?, None);
+        fs::write(&file, wrong)?;
+        assert_eq!(worktree_project(&root)?, None);
+        fs::write(&file, "a".repeat(4097))?;
+        assert_eq!(
+            worktree_project(&root).unwrap_err().to_string(),
+            "invalid Git marker"
+        );
+        fs::write(file, original)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        fs::rename(&link, main.join("saved"))?;
+        symlink("saved", &link)?;
+        assert!(worktree_project(&root).is_err());
+        symlink(&main, base.join("alias"))?;
+        fs::write(&marker, "gitdir: ../alias/.git/worktrees/topic")?;
+        assert_eq!(worktree_project(&root)?, None);
+    }
+    fs::rename(main.join(".git/worktrees"), main.join(".git/modules"))?;
+    fs::write(&marker, "gitdir: ../.private/.git/modules/topic")?;
+    assert_eq!(worktree_project(&root)?, None);
+    assert_eq!(project_name(&root)?.as_deref(), Some("topic"));
+    assert_eq!(inspection_root(&root), None);
+    Ok(())
+}
+
 #[test]
 fn config_defaults_on_and_respects_opt_out_and_invalid_values() -> Result<()> {
     let dir = tempdir()?;
@@ -416,5 +599,142 @@ fn concurrent_different_preflights_only_reserve_one_batch() -> Result<()> {
     let batch = if a.is_ok() { EMPTY } else { b"[{}]" };
     complete(home, id, batch)?;
     assert_eq!(request_review(home, "codex", "s", Some("1"))?, None);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn commit_fixture(root: &Path, branch: &str) -> Result<()> {
+    use std::{env, process::Command};
+    for args in [
+        &["init", "-q", "-b", branch][..],
+        &["add", "--", "."],
+        &["commit", "-qm", "fixture"],
+    ] {
+        let status = Command::new("git")
+            .env_clear()
+            .env("HOME", root.parent().unwrap())
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(root)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .status()?;
+        ensure!(status.success(), "fixture setup failed");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn enrichment_replays_only_generated_fields_after_edits() -> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("home");
+    let root = temp.path().join("repo");
+    fs::create_dir(&root)?;
+    let file = root.join("private_path.rs");
+    fs::write(&file, "fn private_symbol() { /* private_file */ }")?;
+    commit_fixture(&root, "fixture-branch")?;
+    let original: Vec<anki_domain::Reference> = serde_json::from_value(serde_json::json!([{
+        "path": "private_path.rs", "symbol": "private_symbol", "branch": "fixture-branch"
+    }]))?;
+    let batch = serde_json::to_vec(&("private_note", &original, ["private_focus"]))?;
+    let id = begin(&home, "codex", "session", None, &root)?;
+    let retry = || -> Result<_> {
+        let mut refs = original.clone();
+        enrich_review(&home, id, &root, &batch, &mut refs)?;
+        Ok(refs)
+    };
+    let (a, b) = thread::scope(|s| {
+        let one = s.spawn(retry);
+        let two = s.spawn(retry);
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let first = a?;
+    assert_eq!(first, b?);
+    assert!(first[0].hash.is_some() && first[0].commit.is_some());
+    let state = fs::read_to_string(home.join(STATE))?;
+    for private in ["private_", "fixture-branch", root.to_str().unwrap()] {
+        assert!(!state.contains(private));
+    }
+    fs::write(&file, "fn different() {}")?;
+    assert_eq!(retry()?, first);
+    assert!(enrich_review(&home, id, &root, b"changed", &mut original.clone()).is_err());
+    assert!(enrich_review(&home, id, &home, &batch, &mut original.clone()).is_err());
+    validate_review(&home, id, &root, &batch)?;
+    bind_hints(&home, id, &batch, true)?;
+    complete(&home, id, &batch)?;
+    fs::remove_file(&file)?;
+    assert_eq!(retry()?, first);
+    fs::write(home.join("config.toml"), "[capture]\nenabled=false")?;
+    assert!(retry().is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn full_review_shares_git_fields_and_replays_at_capacity() -> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("home");
+    let root = temp.path().join("repo");
+    fs::create_dir(&root)?;
+    let branch = "feature/long-branch-for-reviewed-capture";
+    let mut original = Vec::<anki_domain::Reference>::new();
+    for i in 0..16 {
+        let path = format!("fixture_{i}.rs");
+        fs::write(root.join(&path), format!("fn test_{i}() {{}}"))?;
+        original.push(serde_json::from_value(serde_json::json!({"path": path}))?);
+    }
+    commit_fixture(&root, branch)?;
+    let run = |id, input: &[anki_domain::Reference]| -> Result<_> {
+        let batch = serde_json::to_vec(&input.chunks(4).collect::<Vec<_>>())?;
+        let mut refs = input.to_vec();
+        enrich_review(&home, id, &root, &batch, &mut refs)?;
+        validate_review(&home, id, &root, &batch)?;
+        Ok(refs)
+    };
+    let start = |session| begin(&home, "codex", session, Some("turn"), &root);
+    let id = start("full")?;
+    let first = run(id, &original)?;
+    let commit = first[0].commit.as_deref().unwrap();
+    let mut hashes = std::collections::HashSet::new();
+    for r in &first {
+        assert_eq!(r.commit.as_deref(), Some(commit));
+        assert_eq!(r.branch.as_deref(), Some(branch));
+        assert!(hashes.insert(r.hash.as_deref().unwrap()));
+    }
+    let raw = fs::read_to_string(home.join(STATE))?;
+    assert_eq!(raw.matches(branch).count(), 1);
+    assert_eq!(raw.matches(commit).count(), 1);
+    assert!(!raw.contains("fixture_"));
+
+    let mut explicit = original[..5].to_vec();
+    explicit[0].branch = Some(branch.into());
+    explicit[1].commit = Some(commit.to_ascii_uppercase());
+    explicit[2].hash = Some(format!("sha256:{}", first[2].hash.as_deref().unwrap()));
+    explicit[3].branch = Some("different".into());
+    let mixed = start("mixed")?;
+    let enriched = run(mixed, &explicit)?;
+    let mut expected = first[..5].to_vec();
+    expected[1].commit.clone_from(&explicit[1].commit);
+    expected[2].hash.clone_from(&explicit[2].hash);
+    expected[3].clone_from(&explicit[3]);
+    assert_eq!(enriched, expected);
+
+    let overflow = start("overflow")?;
+    assert_eq!(run(overflow, &original)?, original);
+    for r in &original {
+        fs::write(root.join(&r.path), "fn changed() {}")?;
+    }
+    assert_eq!(run(id, &original)?, first);
+    assert_eq!(run(mixed, &explicit)?, expected);
+    begin(&home, "codex", "full", Some("new"), &root)?;
+    assert_eq!(run(overflow, &original)?, original);
     Ok(())
 }

@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from test_capture import CaptureCase, DECISION, SECRET
+from test_capture import ObservedCaptureCase, DECISION, SECRET
 
 
 ADMIN = "/admin/maintenance"
@@ -73,7 +73,7 @@ class Provider:
         self.worker.join(timeout=2)
 
 
-class Maintenance(CaptureCase):
+class MaintenanceCase(ObservedCaptureCase):
     def configure(self, *, enabled=True, key=KEY, daily=100, window=128000, output=8192):
         provider = Provider()
         self.addCleanup(provider.close)
@@ -188,6 +188,8 @@ request_timeout_seconds = 15
             self.assertNotIn(value, json.dumps(body))
         return json.loads(user["content"])
 
+
+class Maintenance(MaintenanceCase):
     def test_owner_only_controls_capabilities_and_retired_routes(self):
         status = self.status()
         self.assertEqual(status["state"], "disabled")

@@ -1078,3 +1078,75 @@ async fn v4_upgrade_queues_only_active_unpinned_project_memories_and_shared_pref
     );
     app.service.pool().close().await;
 }
+
+#[tokio::test]
+async fn focused_correction_reaches_provider_with_old_and_new_reference_evidence() {
+    let mut f = Fixture::new().await;
+    let old_refs = json!([{"path":"legacy.rs","branch":"release","symbol":"start","commit":"abc","hash":"123"}]);
+    let new_refs =
+        json!([{"path":"src/main.rs","branch":"main","symbol":"boot","commit":"def","hash":"456"}]);
+    let old = f
+        .post_capture(
+            &f.owner,
+            &uuid(),
+            json!({
+                "project_name":"Example","memories":[{"title":"Startup","kind":"fact",
+                "content":"Launch via Make.","references":old_refs}]
+            }),
+            200,
+        )
+        .await;
+    let previous = &old["ids"][0];
+    // The old ticket is already due. New writes normally wait 30 seconds.
+    f.app.service.maintenance_control("run").await.unwrap();
+    let correction = f
+        .post_capture(
+            &f.owner,
+            &uuid(),
+            json!({
+                "project_id":old["project_id"],"focus_ids":[previous,"unknown"],
+                "memories":[{"title":"Development","kind":"fact",
+                "content":"Cargo runs the application.","references":new_refs}]
+            }),
+            200,
+        )
+        .await;
+    let current = &correction["ids"][0];
+    let times: Vec<i64> = sqlx::query_scalar("SELECT due_at FROM background_jobs")
+        .fetch_all(f.app.service.pool())
+        .await
+        .unwrap();
+    assert_eq!(times.len(), 2);
+    assert_eq!(times[0], times[1]);
+    let mut provider = Provider::completion(
+        json!({"actions":[{
+            "action":"link","source":current,"target":previous,
+            "relation":"related_to","reason":"Branch-specific launch instructions"
+        }]})
+        .to_string(),
+    )
+    .await;
+    provider.configure(&mut f, true, 1).await;
+    control(&f, "run").await;
+    let state = run_until(&f, |s| s["last_error"].is_string() || s["pending"] == 0).await;
+    assert_eq!(state["last_error"], Value::Null);
+    assert_eq!(state["links_created"], 1);
+    let review = provider.request(&f);
+    let notes = review["memories"].as_array().unwrap();
+    assert_eq!(notes.len(), 2);
+    for (id, refs) in [(previous, old_refs), (current, new_refs)] {
+        let note = notes.iter().find(|m| m["id"] == *id).unwrap();
+        assert_eq!(note["references"], refs);
+        assert!(note.get("checkout").is_none());
+        let stored = f
+            .owner(
+                "GET",
+                &format!("/memories/{}", id.as_str().unwrap()),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(stored["status"], "active");
+        assert_eq!(stored["revision"], 1);
+    }
+    assert!(!review.to_string().contains("unknown"));
+}

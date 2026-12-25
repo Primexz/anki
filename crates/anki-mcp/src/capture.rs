@@ -58,8 +58,51 @@ impl Anki {
         self.automation != AutomationMode::Off && capture::enabled(&self.home).unwrap_or(false)
     }
 
-    fn prepare_capture(&self, args: &Capture, batch: &[u8]) -> Result<Value> {
+    // At most four references on each of four project memories. Share one
+    // checkout snapshot and deadline across the entire validated batch.
+    fn enrich_references(&self, args: &mut Capture, batch: &[u8]) -> Result<bool> {
+        let mut refs: Vec<_> = args
+            .memories
+            .iter()
+            .flat_map(|memory| memory.references.iter().flatten().cloned())
+            .collect();
+        if refs.is_empty() || !self.identifiers_allowed() {
+            return Ok(false);
+        }
+        if let Some(id) = args.review_id {
+            capture::enrich_review(&self.home, id, &self.cwd, batch, &mut refs)?;
+        } else {
+            anki_client::git::enrich(&self.cwd, &mut refs);
+        }
+        let mut remaining = refs.as_slice();
+        let mut enriched = false;
+        for original in args
+            .memories
+            .iter_mut()
+            .filter_map(|m| m.references.as_deref_mut())
+        {
+            let (candidate, rest) = remaining.split_at(original.len());
+            remaining = rest;
+            if candidate != original {
+                anki_domain::validate_capture_metadata(
+                    &[],
+                    candidate,
+                    anki_domain::Importance::Normal,
+                )
+                .map_err(|_| anyhow::anyhow!("Invalid capture metadata"))?;
+                original.clone_from_slice(candidate);
+                enriched = true;
+            }
+        }
+        Ok(enriched)
+    }
+
+    fn prepare_capture(&self, args: &Capture, batch: &[u8], enriched: bool) -> Result<Value> {
         ensure!(self.capture_allowed(), "Automatic capture is disabled");
+        ensure!(
+            !enriched || self.identifiers_allowed(),
+            "Git metadata disabled"
+        );
         let mut body = json!({"memories": args.memories});
         if let Some(ids) = &args.focus_ids {
             body["focus_ids"] = json!(ids);
@@ -85,6 +128,7 @@ impl Anki {
     }
 
     pub(super) async fn capture(&self, mut args: Capture) -> Result<Value> {
+        ensure!(self.capture_allowed(), "Automatic capture is disabled");
         ensure!(args.memories.len() <= 4, "Too many memories");
         let focus = args.focus_ids.as_deref().unwrap_or_default();
         ensure!(
@@ -117,13 +161,14 @@ impl Anki {
             )
             .map_err(|_| anyhow::anyhow!("Invalid capture metadata"))?;
         }
-        // Preserve the original digest for ordinary captures. Bind hints to
-        // the same reservation so retries cannot change the reviewed IDs.
+        // Bind the normalized user input and hint IDs, never the transient
+        // checkout. The review pins generated evidence separately for retries.
         let batch = match &args.focus_ids {
             Some(ids) => serde_json::to_vec(&(&args.memories, ids))?,
             None => serde_json::to_vec(&args.memories)?,
         };
-        let mut body = self.prepare_capture(&args, &batch)?;
+        let enriched = self.enrich_references(&mut args, &batch)?;
+        let mut body = self.prepare_capture(&args, &batch, enriched)?;
         if args.focus_ids.is_some() {
             // Legacy servers reject unknown capture fields. A failed capability
             // check must not prevent ordinary notes from being saved.
@@ -131,7 +176,7 @@ impl Anki {
             let supported = matches!(timeout(Duration::from_secs(1), status).await,
                 Ok(Ok(value)) if value["background_maintenance"] == true);
             ensure!(
-                self.prepare_capture(&args, &batch)? == body,
+                self.prepare_capture(&args, &batch, enriched)? == body,
                 "Capture scope changed"
             );
             let send_hints = match args.review_id {
@@ -160,7 +205,7 @@ impl Anki {
                 Err(err) if transient(&err) => {
                     sleep(Duration::from_millis(100)).await;
                     ensure!(
-                        self.prepare_capture(&args, &batch)? == body,
+                        self.prepare_capture(&args, &batch, enriched)? == body,
                         "Capture scope changed"
                     );
                     send().await?

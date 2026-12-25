@@ -192,15 +192,39 @@ pub(super) async fn save(db: &mut Db, actor: &str, batch: Batch) -> Result<Recei
         // Only existing eligible IDs. Without a project write each hint
         // retains its own scope. The assembler joins groups within one scope.
         // Store no caller-provided IDs in the receipt or the group token.
+        // A new fact joins every pending peer of each group it touches.
+        // Freeze membership before changing tokens. Each ticket has only
+        // one group, so one indexed expansion suffices even after overlaps.
+        // Focus-only requests leave outstanding groups and retries intact.
         sqlx::query(
-            "UPDATE background_jobs SET hint_group=?,fresh=2,
+            "WITH captured AS MATERIALIZED (
+                SELECT DISTINCT m.project_id FROM json_each(?3) i
+                CROSS JOIN memories m ON m.id=i.value
+             ), direct AS MATERIALIZED (
+                SELECT j.memory_id,j.project_id,j.hint_group,j.due_at,j.reviewed_at,
+                       EXISTS(SELECT 1 FROM captured c WHERE c.project_id IS j.project_id) AS paired
+                FROM (SELECT value FROM json_each(?2) UNION ALL SELECT value FROM json_each(?3)) i
+                CROSS JOIN background_jobs j ON j.memory_id=i.value
+                WHERE ?4 IS NULL OR j.project_id IS NULL OR j.project_id=?4
+             ), touched AS MATERIALIZED (
+                SELECT DISTINCT hint_group,project_id FROM direct
+                WHERE paired AND hint_group IS NOT NULL AND due_at IS NOT NULL
+             ), members AS MATERIALIZED (
+                SELECT memory_id,project_id,due_at,paired FROM direct
+                WHERE paired OR (hint_group IS NULL AND (due_at IS NOT NULL OR reviewed_at<=unixepoch()-?5))
+                UNION ALL
+                SELECT p.memory_id,p.project_id,p.due_at,1 FROM touched t
+                CROSS JOIN background_jobs p INDEXED BY background_hints ON p.hint_group=t.hint_group
+                WHERE p.project_id IS t.project_id AND p.due_at IS NOT NULL
+             ), deadlines AS MATERIALIZED (
+                SELECT project_id,max(unixepoch()+30,coalesce(max(due_at),0)) AS ready
+                FROM members WHERE paired GROUP BY project_id
+             )
+             UPDATE background_jobs SET hint_group=?1,fresh=2,
                 pending_at=coalesce(pending_at,unixepoch()),
-                due_at=coalesce(due_at,unixepoch()+30)
-             WHERE memory_id IN (SELECT value FROM json_each(?) UNION ALL SELECT value FROM json_each(?))
-               AND (?4 IS NULL OR project_id IS NULL OR project_id=?4)
-               AND (due_at IS NOT NULL OR reviewed_at<=unixepoch()-?5 OR EXISTS(
-                   SELECT 1 FROM json_each(?3) i CROSS JOIN memories m ON m.id=i.value
-                   WHERE m.project_id IS background_jobs.project_id))",
+                due_at=coalesce((SELECT ready FROM deadlines d
+                    WHERE d.project_id IS background_jobs.project_id),due_at,unixepoch()+30)
+             WHERE memory_id IN (SELECT memory_id FROM members)",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(Json(&batch.focus_ids))

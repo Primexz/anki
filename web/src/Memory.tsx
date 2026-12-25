@@ -6,6 +6,7 @@ import {
   ArchiveRestore,
   ArrowDownLeft,
   ArrowUpRight,
+  Copy,
   Eye,
   FileCode2,
   History,
@@ -484,6 +485,61 @@ export function useMemory(id: string) {
     refetchInterval: 10000,
   })
 }
+
+function ReferenceField({ field, value }: { field: keyof Reference; value?: string }) {
+  if (!value) return null
+  const short =
+    (field === 'commit' || field === 'hash') &&
+    value.match(/^((?:sha256:)?[a-f0-9]{12})[a-f0-9]+$/i)
+  return (
+    <div>
+      {titleCase(field)}
+      {short ? (
+        <details>
+          <summary title={value}>
+            <span className="sr-only">Full {field} </span>
+            <code>{short[1]}…</code>
+          </summary>
+          <code>{value}</code>
+        </details>
+      ) : (
+        <code>{value}</code>
+      )}
+    </div>
+  )
+}
+
+function VerifyCommand({ id }: { id: string }) {
+  const [message, setMessage] = useState('')
+  if (!/^mem_[a-zA-Z0-9_-]+$/.test(id)) return null
+  const command = 'anki verify ' + id
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command)
+      setMessage('Command copied.')
+    } catch {
+      setMessage('Clipboard unavailable. Select and copy the command manually.')
+    }
+  }
+  return (
+    <div className="verify-command">
+      <div className="between">
+        <small>Run in your local repository</small>
+        <button
+          className="icon"
+          title="Copy verification command"
+          aria-label="Copy verification command"
+          onClick={copy}
+        >
+          <Copy />
+        </button>
+      </div>
+      <code>{command}</code>
+      <small role="status">{message}</small>
+    </div>
+  )
+}
+
 type InspectorProps = {
   id: string
   scope: string
@@ -613,19 +669,16 @@ export function Inspector({ id, scope, projects, select, edit, merge }: Inspecto
           )}
           {!!entry.references.length && (
             <div className="section memory-references">
-              <h3>Code references</h3>
+              <h3>Saved code references</h3>
               {entry.references.map((r, i) => (
                 <div className="code-ref" key={i}>
                   <FileCode2 /> <code>{r.path}</code>
-                  {Object.entries(r)
-                    .filter(([k]) => k !== 'path')
-                    .map(([k, v]) => (
-                      <span key={k}>
-                        {titleCase(k)} <code>{v}</code>
-                      </span>
-                    ))}
+                  {(['symbol', 'branch', 'commit', 'hash'] as const).map((field) => (
+                    <ReferenceField key={field} field={field} value={r[field]} />
+                  ))}
                 </div>
               ))}
+              <VerifyCommand id={entry.id} />
             </div>
           )}
           <Problem error={graph.error} />

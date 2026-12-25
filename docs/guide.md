@@ -6,7 +6,7 @@ anki search 'payment timeout' --explain
 anki get ID
 ```
 
-The nearest `.anki.toml` selects the project. Search includes shared memories. Without a project, reads and saves default to shared. Use `--shared` for shared notes only. Run `anki --help` for commands or open the [local OpenAPI reference](http://127.0.0.1:7391/api/1.0/openapi.json).
+The nearest `.anki.toml` selects the project. A linked Git worktree without its own binding can inherit the main worktree’s `.anki.toml`. Search includes shared memories. Without a project, reads and saves default to shared. Use `--shared` for shared notes only. Run `anki --help` for commands or open the [local OpenAPI reference](http://127.0.0.1:7391/api/1.0/openapi.json).
 
 ## Agents
 
@@ -24,9 +24,19 @@ Run `anki hooks install codex` or `anki hooks install claude` for recall and aut
 
 To disable capture, set `mode = "off"` under `[automation]` in the client’s `~/.anki/config.toml` and restart the agent. Recall and server review remain independent.
 
+## Git references and corrections
+
+When an agent cites a tracked file, capture can add its hash, branch and commit ID to the repository-relative path. Git checks never upload code, diffs, paths outside the repository, commit messages, credentials, remote URLs or Git history.
+
+Linked projects compare returned references locally, even with a remote server. To let hooks infer the project from the Git folder name and let capture send automatically added Git metadata to a remote server, set `remote_identifiers = true` under `[hooks]` in the client’s `~/.anki/config.toml`.
+
+For the linked project, `anki search` and `anki recall` check references locally and may adjust ranking slightly. Shared notes and searches across projects skip these checks. A `checkout` hint of `changed` or `missing` is a reason to run `anki verify ID`. It never proves the note wrong. Incomplete checks can return `unknown`, and older servers or tight budgets can leave hints out.
+
+After confirming a correction against the code, the agent can automatically save a new note with `anki_capture` and flag the old IDs in `focus_ids`. Capture leaves the originals intact. Only optional [server-side model review](#background-maintenance) can clean them up automatically.
+
 ## Background maintenance
 
-External review is off by default. It can change memories across all projects and send full text, history, links and shared preferences to the provider. [Back up first](../deploy/README.md#backup-and-restore). Check permissions, retention and pricing.
+External review is off by default. It can change memories across all projects and send full text, history, saved references, links and shared preferences to the provider. [Back up first](../deploy/README.md#backup-and-restore). Check permissions, retention and pricing.
 
 Choose a Chat Completions model with JSON object output. Match the HTTPS base URL, model and limits to your provider. Anki appends `/chat/completions`.
 

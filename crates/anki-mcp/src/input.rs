@@ -88,7 +88,7 @@ pub struct Capture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Uuid")]
     pub review_id: Option<Uuid>,
-    /// Only matching search IDs needing review, e.g. facts changed by this task.
+    /// Matching memory IDs for server review. Verify corrections against the checkout first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>", length(max = 8))]
     pub focus_ids: Option<Vec<String>>,
@@ -105,6 +105,7 @@ pub struct CaptureMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>", length(max = 8))]
     pub tags: Option<Vec<String>>,
+    /// Verified repo-relative paths and optional symbols for project facts. Never guess.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<Reference>", length(max = 4))]
     pub references: Option<Vec<anki_domain::Reference>>,

@@ -150,6 +150,24 @@ fn search_preserves_the_final_hit_and_explanation_when_the_wrapper_overflows() {
 }
 
 #[test]
+fn compact_hit_keeps_checkout_and_id_under_the_minimum_budget() {
+    let response = json!({
+        "results":[{"id":"a","revision":7,"title":"Title".repeat(60),
+            "checkout":"symbol_missing","explanation":{"notes":"x".repeat(500)},
+            "snippet":"文".repeat(100)}],
+        "budget":{"requested":128,"used":128,"estimated":true}
+    });
+    let result = output::list(&response, "results", 0, 1, 384).unwrap();
+    assert!(result.to_string().len() <= 384);
+    assert_eq!(result["truncated"], true);
+    let hit = &result["results"][0];
+    assert_eq!(hit["id"], "a");
+    assert_eq!(hit["revision"], 7);
+    assert_eq!(hit["checkout"], "symbol_missing");
+    assert!(hit["snippet"].as_str().unwrap().starts_with('文'));
+}
+
+#[test]
 fn first_hit_compacts_only_when_the_first_character_cannot_fit() {
     let mut response = json!({
         "results":[{"id":"a","revision":7,"title":"Setup","score":0.8,"snippet":""}],
@@ -329,12 +347,16 @@ async fn rpc(enabled: bool) {
     assert!(instructions.len() <= 512);
     assert!(instructions.to_lowercase().contains("request approval"));
     assert_eq!(instructions.contains("anki_capture"), enabled);
+    assert!(instructions.contains("checkout"));
+    assert_eq!(instructions.contains("focus_ids"), enabled);
+    assert_eq!(instructions.contains("references"), enabled);
     send!(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     send!(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let listing = receive!();
     let tools = listing["result"]["tools"].as_array().unwrap();
     let search = tools.iter().find(|t| t["name"] == "anki_search").unwrap();
     let schema = &search["inputSchema"];
+    assert!(schema["properties"].get("include_references").is_none());
     assert_eq!(schema["required"], json!(["query"]));
     for tool in tools {
         let props = &tool["inputSchema"]["properties"];

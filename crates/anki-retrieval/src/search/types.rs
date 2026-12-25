@@ -17,6 +17,8 @@ pub struct SearchRequest {
     pub explain: Option<bool>,
     pub semantic: Option<bool>,
     pub startup: Option<bool>,
+    #[serde(default)]
+    pub include_references: bool,
 }
 
 #[derive(Debug)]
@@ -84,6 +86,8 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explanation: Option<Explanation>,
     pub id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<anki_domain::Reference>,
     pub revision: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,

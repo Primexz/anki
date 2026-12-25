@@ -103,10 +103,16 @@ pub fn validate_capture_metadata(
 
 static CREDENTIALS: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new([
-        // Historic tags may already have been normalized to lowercase.
-        r"(?i)\b(?:AKIA|ASIA)[a-z0-9]{16}\b",
-        r"(?i)\b(?:glpat-|npm_|pypi-|AIza|rk_live_|sk_test_|xapp-)[a-z0-9_-]{16,}",
-        r"(?i)\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+",
+        // Branches and identifiers can embed a credential without a word
+        // boundary. Match distinctive prefixes anywhere in a single scan,
+        // including tags already normalized to lowercase.
+        r"(?i)(?:AKIA|ASIA)[a-z0-9]{16}",
+        r"(?i)(?:gh[pousr]_|github_pat_|sk-proj-|sk_live_|sk_test_|rk_live_|xox[baprs]-|anki_(?:owner|agent|session)_|glpat-|pypi-|AIza|xapp-)[a-z0-9_-]{16,}",
+        // Short prefixes also occur in task-…, disk-… and pnpm_… names.
+        // Require a separator or a long uninterrupted token in those cases.
+        r"(?i)(?:\b|_)(?:sk-|npm_)[a-z0-9_-]{16,}",
+        r"(?i)(?:sk-|npm_)[a-z0-9]{32,}",
+        r"(?i)(?:\b|_)eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+",
         r#"(?i)\bauthorization["']?\s*:\s*\S"#,
         r"(?i)\bbearer\s+[a-z0-9._~+/-]{8,}",
         r"(?i)\b(?:set-cookie|cookie)\s*:\s*[^\s=;]+=",
@@ -220,6 +226,71 @@ mod tests {
         ] {
             assert!(check_review_text(&format!("{md}{unsafe_part}")).is_err());
         }
+    }
+
+    fn check_branch(branch: &str) -> Result<()> {
+        let reference = Reference {
+            path: "src/lib.rs".into(),
+            symbol: None,
+            branch: Some(branch.into()),
+            commit: None,
+            hash: None,
+        };
+        validate_capture_metadata(&[], &[reference], Importance::Normal)
+    }
+
+    #[test]
+    fn embedded_credentials_are_blocked_in_capture_and_review() {
+        for token in [
+            "ghp_0123456789abcdef",
+            "github_pat_0123456789abcdef",
+            "glpat-0123456789abcdef",
+            "sk-proj-0123456789abcdef",
+            "sk_live_0123456789abcdef",
+            "anki_agent_0123456789abcdef",
+            "xoxb-0123456789abcdef",
+            "AKIA0123456789ABCDEF",
+        ] {
+            for name in [
+                format!("feature_{token}_old"),
+                format!("prefix{token}suffix"),
+            ] {
+                assert_eq!(check_branch(&name), Err(Invalid::Secret));
+                assert_eq!(validate_capture_project_name(&name), Err(Invalid::Secret));
+                assert_eq!(validate_capture("Fix", &name), Err(Invalid::Secret));
+                assert_eq!(
+                    check_review_text(&name.to_lowercase()),
+                    Err(Invalid::Secret)
+                );
+            }
+        }
+        for name in [
+            "feat/release_sk-0123456789abcdef",
+            "feat/release_npm_0123456789abcdef",
+            "feat/release_eyJhbGciOi.testdata.signed",
+            "feat/embeddedsk-0123456789abcdef0123456789abcdef",
+        ] {
+            assert_eq!(check_branch(name), Err(Invalid::Secret));
+            assert_eq!(check_review_text(name), Err(Invalid::Secret));
+        }
+    }
+
+    #[test]
+    fn ordinary_refs_and_long_identifiers_remain_reviewable() {
+        for name in [
+            "fix/disk-cache-invalidation",
+            "feat/task-scheduler-reliability",
+            "build/pnpm_lockfile_update_workspaces",
+            "feat/ghp_parser",
+            "release/asia-pacific-2026",
+        ] {
+            check_branch(name).unwrap();
+            check_review_text(name).unwrap();
+        }
+        let mut history = "feature_".repeat(30_000);
+        check_review_text(&history).unwrap();
+        history.push_str("ghp_0123456789abcdef");
+        assert_eq!(check_review_text(&history), Err(Invalid::Secret));
     }
 
     #[test]

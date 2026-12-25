@@ -75,17 +75,41 @@
   border-top: 1px solid var(--line);
 }
 .code-ref svg,
-.code-ref span {
+.code-ref > div {
   color: var(--muted);
 }
-.code-ref span {
+.code-ref > div {
   grid-column: 2;
   display: grid;
   grid-template-columns: 56px minmax(0, 1fr);
+  align-items: baseline;
   font-size: 12px;
 }
-.code-ref span code {
+.code-ref code,
+.verify-command code {
+  white-space: pre-wrap;
+}
+.code-ref :is(div, details) > code {
   color: var(--text);
+}
+.code-ref details {
+  padding: 0;
+}
+.code-ref summary {
+  padding-bottom: 4px;
+  font-size: inherit;
+  color: var(--accent);
+}
+.verify-command {
+  margin-top: 12px;
+  padding: 4px 12px 10px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.verify-command code {
+  display: block;
+  user-select: all;
 }
 .memory-links > .between + .between {
   border-top: 1px solid var(--line);

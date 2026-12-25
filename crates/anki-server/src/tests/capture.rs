@@ -311,7 +311,8 @@ async fn read_by_basename_matches_only_named_and_shared_memories_without_creatio
     let f = Fixture::new().await;
     let input = |name: &str| {
         json!({"project_name":name, "memories":[
-            {"kind":"decision","title":"Protocol","content":"Use quaternion encoding."},
+            {"kind":"decision","title":"Protocol","content":"Use quaternion encoding.",
+             "references":[{"path":"src/lib.rs","branch":"main","commit":"abc","hash":"123","symbol":"encode"}]},
             {"kind":"preference","title":"Language","content":"Use quaternion notation."}
         ]})
     };
@@ -338,12 +339,42 @@ async fn read_by_basename_matches_only_named_and_shared_memories_without_creatio
         };
         assert_eq!(ids(&named), ids(&explicit));
         assert_eq!(
+            named,
+            run(json!({"project_name":"Example","include_references":false})).await
+        );
+        assert!(!named.to_string().contains("src/lib.rs"));
+        let annotated = run(json!({"project_name":"eXAMPLE","include_references":true})).await;
+        assert_eq!(ids(&named), ids(&annotated));
+        for hit in annotated["results"].as_array().unwrap() {
+            if hit["id"] == first["ids"][0] {
+                assert_eq!(
+                    hit["references"],
+                    input("Example")["memories"][0]["references"]
+                );
+            } else {
+                assert!(hit.get("references").is_none());
+            }
+        }
+        for mut scope in [
+            json!({}),
+            json!({"project_name":"Unknown"}),
+            json!({"all_projects":true}),
+        ] {
+            scope["include_references"] = json!(true);
+            assert!(!run(scope).await.to_string().contains("src/lib.rs"));
+        }
+        assert_eq!(
             ids(&run(json!({"project_name":"Unknown"})).await),
             vec![first["ids"][1].clone()]
         );
         assert_eq!(ids(&run(json!({})).await), vec![first["ids"][1].clone()]);
         assert_eq!(ids(&run(json!({"all_projects":true})).await).len(), 3);
         for mut bad in [
+            json!({"include_references":null}),
+            json!({"include_references":"true"}),
+            json!({"include_references":1}),
+            json!({"checkout":"changed"}),
+            json!({"references":[]}),
             json!({"project_name":null}),
             json!({"project_name":"../Example"}),
             json!({"project_name":"Example","project":first["project_id"]}),
@@ -356,6 +387,11 @@ async fn read_by_basename_matches_only_named_and_shared_memories_without_creatio
         let schema = &doc["paths"][format!("/api/1.0{path}")]["post"]["requestBody"]["content"]["application/json"]
             ["schema"];
         assert_eq!(schema["properties"]["project_name"]["type"], "string");
+        assert_eq!(
+            schema["properties"]["include_references"]["type"],
+            "boolean"
+        );
+        assert_eq!(schema["properties"]["include_references"]["default"], false);
     }
     assert_eq!(
         f.owner("GET", "/projects", Value::Null).await["projects"]
@@ -491,4 +527,25 @@ async fn check_upgrade(version: i64) {
         .execute(app.service.pool())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn repeated_search_scope_or_opt_in_is_rejected_before_json_key_collapse() {
+    let f = Fixture::new().await;
+    for path in ["search", "recall"] {
+        for body in [
+            r#"{"project":"a","project":"b"}"#,
+            r#"{"include_references":false,"include_\u0072eferences":true}"#,
+            r#"{"include_references":true} {}"#,
+        ] {
+            let req = Request::post(format!("/api/1.0/{path}"))
+                .header(header::HOST, HOST)
+                .header(header::AUTHORIZATION, format!("Bearer {}", f.owner))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let res = api::router(f.app.clone()).oneshot(req).await.unwrap();
+            assert_eq!(res.status(), 400);
+        }
+    }
 }

@@ -94,9 +94,11 @@ fn fit_hit(row: &Value, available: usize, first: bool) -> Option<Value> {
     };
     // Full metadata may leave too little room for even one encoded character.
     fit(row.clone()).or_else(|| {
-        first
-            .then(|| select(row, &["id", "revision", "title"]))
-            .and_then(fit)
+        if !first {
+            return None;
+        }
+        fit(select(row, &["id", "revision", "title", "checkout"]))
+            .or_else(|| fit(select(row, &["id", "revision", "checkout"])))
     })
 }
 

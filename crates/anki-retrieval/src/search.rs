@@ -5,6 +5,7 @@ use anki_domain::budget::{
     DEFAULT_SEARCH_BUDGET, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_TOKEN_BUDGET,
 };
 use anyhow::{Result, ensure};
+use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::Value;
 #[cfg(test)]
@@ -275,6 +276,47 @@ struct Hit {
     full: usize,
 }
 
+// Keep the full snippet allocation: clients may use terms anywhere in it
+// to decide relevance. Charge whole lists only against unused tokens, in
+// rank order, after rendering. Never return partial branch evidence.
+async fn attach_references(
+    conn: &mut SqliteConnection,
+    project: &str,
+    hits: &mut [SearchHit],
+    mut remaining: usize,
+) -> Result<usize> {
+    let spare = remaining;
+    let ids = hits.iter().map(|h| &h.id).collect::<Vec<_>>();
+    // One indexed batch of at most MAX_SEARCH_LIMIT IDs in the ranking
+    // snapshot. Recheck project membership even for graph neighbors.
+    let mut rows = sqlx::query(
+        r#"SELECT j.key,m."references" FROM json_each(?) j
+           CROSS JOIN memories m ON m.id=j.value
+           WHERE m.project_id=? AND octet_length(m."references") BETWEEN 3 AND ?
+           ORDER BY j.key"#,
+    )
+    .bind(serde_json::to_string(&ids)?)
+    .bind(project)
+    .bind((remaining * 3) as i64)
+    .fetch(conn);
+    while let Some(row) = rows.try_next().await? {
+        let raw: &str = row.try_get(1)?;
+        if raw.len() > remaining * 3 {
+            continue;
+        }
+        let hit = &mut hits[row.try_get::<i64, _>(0)? as usize];
+        let before = (serde_json::to_vec(&hit)?.len() + 2).div_ceil(3);
+        hit.references = serde_json::from_str(raw)?;
+        let after = (serde_json::to_vec(&hit)?.len() + 2).div_ceil(3);
+        if after - before <= remaining {
+            remaining -= after - before;
+        } else {
+            hit.references.clear();
+        }
+    }
+    Ok(spare - remaining)
+}
+
 async fn render(
     conn: &mut SqliteConnection,
     r: &SearchRequest,
@@ -311,6 +353,7 @@ async fn render(
         };
         let item = SearchHit {
             id: c.id,
+            references: Vec::new(),
             revision: row.try_get("revision")?,
             title: row.try_get("title")?,
             snippet: String::new(),
@@ -357,7 +400,7 @@ async fn render(
          CROSS JOIN memories m ON m.id=s.memory_id ORDER BY j.key",
     )
     .bind(serde_json::to_string(&prefixes)?)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
     for (hit, passage) in selected.into_iter().zip(&passages) {
         let Hit {
@@ -391,6 +434,13 @@ async fn render(
         used += tokens;
         item.snippet = snippet.to_owned();
         results.push(item);
+    }
+    if r.include_references
+        && let Some(project) = &r.project
+        && !results.is_empty()
+        && used < requested
+    {
+        used += attach_references(conn, project, &mut results, requested - used).await?;
     }
     let more = results.len() < total;
     Ok(SearchResponse {

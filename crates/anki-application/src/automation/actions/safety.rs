@@ -1,5 +1,114 @@
 use super::*;
 
+// A merge or supersession changes the global meaning of both IDs. Compare
+// just those endpoints. An unqualified note cannot inherit a branch, and
+// one branch cannot replace another. Matching hashes alone prove nothing.
+fn compatible_branches(s: &Memory, t: &Memory) -> bool {
+    let branch = s.references.first().and_then(|r| r.branch.as_ref());
+    t.references.first().and_then(|r| r.branch.as_ref()) == branch
+        && s.references
+            .iter()
+            .chain(&t.references)
+            .all(|r| r.branch.as_ref() == branch)
+}
+
+// Match the checkout client's optional lowercase prefix and case-insensitive
+// hex digits. Other legacy hash labels retain exact equality.
+pub(super) fn same_hash(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let a = a.strip_prefix("sha256:").unwrap_or(a);
+    let b = b.strip_prefix("sha256:").unwrap_or(b);
+    a.len() == 64 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a.eq_ignore_ascii_case(b)
+}
+
+fn conflicting_hashes(s: &Memory, t: &Memory) -> bool {
+    // The hash describes file contents even when a symbol is specified.
+    let mut files = HashMap::new();
+    s.references.iter().chain(&t.references).any(|r| {
+        r.hash.as_ref().is_some_and(|hash| {
+            files
+                .insert(&r.path, hash)
+                .is_some_and(|previous| !same_hash(previous, hash))
+        })
+    })
+}
+
+pub(super) async fn check_references(
+    db: &mut Db,
+    ids: &[String],
+    actions: &[Decision],
+    memories: &HashMap<String, Memory>,
+) -> Result<()> {
+    let mut edits = Vec::new();
+    for action in actions {
+        match action {
+            Decision::Merge { source, target, .. }
+            | Decision::Link {
+                source,
+                target,
+                relation: Relation::Supersedes,
+            } => {
+                let (s, t) = (&memories[source], &memories[target]);
+                if !compatible_branches(s, t) {
+                    return Err(protected_change(
+                        "Use reversible links across branch scopes",
+                    ));
+                }
+                if matches!(action, Decision::Merge { .. }) && conflicting_hashes(s, t) {
+                    return Err(protected_change(
+                        "Cannot merge different versions of a file",
+                    ));
+                }
+            }
+            Decision::Update { source, .. } | Decision::Archive { source } => edits.push(source),
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return Ok(());
+    }
+
+    // One-sided edits can omit the other side of a correction. Examine
+    // related evidence from the whole lease, without vetoing changes to
+    // unrelated notes in the same review. Group rather than joining every
+    // pair of references in a large cluster. Empty branch denotes no scope.
+    let conflict: bool = sqlx::query_scalar(
+        "WITH evidence AS MATERIALIZED (
+            SELECT m.id, m.review_title, j.hint_group, r.path,
+                   CASE WHEN (length(r.hash)=64 OR (length(r.hash)=71 AND substr(r.hash,1,7)='sha256:'))
+                             AND substr(r.hash,-64) NOT GLOB '*[^0-9a-fA-F]*'
+                        THEN lower(substr(r.hash,-64)) ELSE r.hash END AS hash,
+                   coalesce(r.branch,'') AS branch,
+                   m.id IN (SELECT value FROM json_each(?2)) AS edited
+            FROM json_each(?1) i CROSS JOIN memories m ON m.id=i.value
+            LEFT JOIN background_jobs j ON j.memory_id=m.id
+            LEFT JOIN memory_references r ON r.memory_id=m.id
+         )
+         SELECT EXISTS(
+            SELECT 1 FROM evidence WHERE path IS NOT NULL GROUP BY path
+            HAVING max(edited) AND (min(branch)!=max(branch) OR min(hash)!=max(hash))
+            UNION ALL
+            SELECT 1 FROM evidence WHERE hint_group IS NOT NULL GROUP BY hint_group
+            HAVING max(edited) AND min(branch)!=max(branch)
+            UNION ALL
+            SELECT 1 FROM evidence WHERE review_title!='' GROUP BY review_title
+            HAVING max(edited) AND min(branch)!=max(branch)
+            UNION ALL
+            SELECT 1 FROM evidence WHERE edited GROUP BY id HAVING min(branch)!=max(branch)
+         )",
+    )
+    .bind(crate::Json(ids))
+    .bind(crate::Json(edits))
+    .fetch_one(db)
+    .await?;
+    if conflict {
+        return Err(protected_change("Preserve conflicting reference evidence"));
+    }
+    Ok(())
+}
+
 // Automatic changes must leave existing merge receipts undoable. Redirect
 // sources are inactive with no edges, so only redirect targets can be touched.
 // A merge also changes graph versions on both ends of each moved edge. Its

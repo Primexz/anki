@@ -641,3 +641,483 @@ async fn search_and_recall_reject_oversized_numeric_and_query_string_budgets() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn new_evidence_reopens_recent_focus_without_losing_it_to_another_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(dir.path().join("db")).await.unwrap();
+    let save = |memories: Value, focus_ids: Value| {
+        write(
+            &service,
+            "capture",
+            json!({
+                "project_name":"Local","idempotency_key":Uuid::now_v7().to_string(),
+                "memories":memories,"focus_ids":focus_ids
+            }),
+        )
+    };
+    let old = save(
+        json!([{"kind":"fact","title":"Build","content":"Use Make."}]),
+        json!([]),
+    )
+    .await;
+    let review = claim(&service).await;
+    service
+        .maintenance_finish(id(&review), skip())
+        .await
+        .unwrap();
+    // The next scheduler turn gives ordinary writes priority. Its lexical
+    // match on the old title must leave the focus group pending.
+    let other = save(
+        json!([{"kind":"fact","title":"Build","content":"Check logs."}]),
+        json!([]),
+    )
+    .await;
+    let new = save(
+        json!([{"kind":"fact","title":"Compilation","content":"Cargo runs locally."}]),
+        old["ids"].clone(),
+    )
+    .await;
+    assert_eq!(pending(&service).await, 3);
+    let unrelated = claim(&service).await;
+    assert_eq!(unrelated["anchor"], other["ids"][0]);
+    assert_eq!(unrelated["memories"].as_array().unwrap().len(), 1);
+    service
+        .maintenance_finish(id(&unrelated), skip())
+        .await
+        .unwrap();
+    let correction = claim(&service).await;
+    let notes = correction["memories"].as_array().unwrap();
+    for expected in [&old["ids"][0], &new["ids"][0]] {
+        assert!(notes.iter().any(|note| note["id"] == *expected));
+    }
+}
+
+#[tokio::test]
+async fn focused_correction_waits_for_existing_retry_in_its_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::open(dir.path().join("db")).await.unwrap();
+    let old = write(
+        &service,
+        "capture",
+        json!({
+            "idempotency_key":Uuid::now_v7().to_string(),"project_name":"Local",
+            "memories":[{"kind":"fact","title":"Backups","content":"Snapshots run nightly.",
+                "references":[{"path":"jobs.toml","branch":"main","hash":"aaa"}]}]
+        }),
+    )
+    .await;
+    let review = claim(&service).await;
+    service.maintenance_defer(id(&review), 3600).await.unwrap();
+    let ready: i64 = sqlx::query_scalar("SELECT max(due_at) FROM background_jobs")
+        .fetch_one(service.pool())
+        .await
+        .unwrap();
+    let new = write(
+        &service,
+        "capture",
+        json!({
+            "idempotency_key":Uuid::now_v7().to_string(),"project_id":old["project_id"],
+            "focus_ids":[old["ids"][0]],"memories":[
+                {"kind":"fact","title":"Snapshots","content":"The schedule is now hourly.",
+                 "references":[{"path":"jobs.toml","branch":"main","hash":"bbb"}]},
+                {"kind":"preference","title":"Layout","content":"Keep headings short."}
+            ]
+        }),
+    )
+    .await;
+    let times: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT project_id,due_at FROM background_jobs WHERE hint_group IS NOT NULL",
+    )
+    .fetch_all(service.pool())
+    .await
+    .unwrap();
+    assert_eq!(times.len(), 3);
+    for (project, due) in times {
+        if project.is_some() {
+            assert_eq!(due, ready);
+        } else {
+            assert!(due < ready);
+        }
+    }
+    // Advance only expired project tickets, without the global run action.
+    sqlx::query(
+        "UPDATE background_jobs SET due_at=unixepoch() WHERE project_id IS NOT NULL AND due_at=?",
+    )
+    .bind(ready)
+    .execute(service.pool())
+    .await
+    .unwrap();
+    let review = service.maintenance_next(110_000).await.unwrap().unwrap();
+    let notes = review["memories"].as_array().unwrap();
+    for expected in [&old["ids"][0], &new["ids"][0]] {
+        assert!(notes.iter().any(|note| note["id"] == *expected));
+    }
+    assert!(notes.iter().all(|note| note["id"] != new["ids"][1]));
+
+    let replacement = json!({"actions":[{
+        "action":"link","source":new["ids"][0],"target":old["ids"][0],
+        "relation":"supersedes","reason":"Confirmed schedule change"
+    }]});
+    service
+        .maintenance_finish(id(&review), replacement)
+        .await
+        .unwrap();
+    let result = write(
+        &service,
+        "search",
+        json!({
+            "project":old["project_id"],"query":"snapshots","include_references":true
+        }),
+    )
+    .await;
+    assert_eq!(result["results"].as_array().unwrap().len(), 1);
+    assert_eq!(result["results"][0]["id"], new["ids"][0]);
+    assert_eq!(result["results"][0]["references"][0]["hash"], "bbb");
+    let prior = write(&service, "memories.get", json!({"id":old["ids"][0]})).await;
+    assert_eq!(prior["status"], "superseded");
+    assert_eq!(prior["references"][0]["hash"], "aaa");
+}
+
+async fn correction(s: &Service, old: &Value) -> Value {
+    write(
+        s,
+        "capture",
+        json!({
+            "idempotency_key":Uuid::now_v7().to_string(),
+            "project_id":old["project_id"], "focus_ids":[old["ids"][0]],
+            "memories":[{"title":"Schedule","kind":"fact","content":"The job now runs hourly."}]
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn newer_correction_blocks_mutations_on_the_old_lease_but_keeps_other_work() {
+    for skip_only in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Service::open(dir.path().join("db")).await.unwrap();
+        let old = capture(&s, "Local").await;
+        let (target, other) = (&old["ids"][0], &old["ids"][1]);
+        let lease = claim(&s).await;
+        let new = correction(&s, &old).await;
+        for mut action in [
+            json!({"action":"archive","source":target}),
+            json!({"action":"merge","source":target,"target":other}),
+            json!({"action":"update","source":target,"content":"Revise this entry."}),
+            json!({"action":"link","source":other,"target":target,"relation":"supersedes"}),
+            json!({"action":"link","source":target,"target":other,"relation":"supersedes"}),
+        ] {
+            action["reason"] = json!("Earlier evidence");
+            let err = s
+                .maintenance_finish(id(&lease), json!({"actions":[action]}))
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, 412);
+        }
+        let proposal = if skip_only {
+            skip()
+        } else {
+            json!({"actions":[{
+                "action":"update","source":other,"content":"Check logs before restore.",
+                "reason":"Clarification"
+            }]})
+        };
+        let result = s.maintenance_finish(id(&lease), proposal).await.unwrap();
+        assert_eq!(result["applied"], usize::from(!skip_only));
+        assert_eq!(pending(&s).await, 2);
+        let review = claim(&s).await;
+        let notes = review["memories"].as_array().unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|m| m["id"] == *target && m["revision"] == 1)
+        );
+        assert!(notes.iter().any(|m| m["id"] == new["ids"][0]));
+    }
+}
+
+#[tokio::test]
+async fn repeated_focus_only_hints_preserve_outstanding_correction_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Service::open(dir.path().join("db")).await.unwrap();
+    let old = capture(&s, "Local").await;
+    let new = correction(&s, &old).await;
+    let target = &old["ids"][0];
+    for _ in 0..2 {
+        write(
+            &s,
+            "capture",
+            json!({
+                "idempotency_key":Uuid::now_v7().to_string(),
+                "focus_ids":[target],"memories":[]
+            }),
+        )
+        .await;
+    }
+    let peers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM background_jobs
+        WHERE hint_group=(SELECT hint_group FROM background_jobs WHERE memory_id=?)",
+    )
+    .bind(target.as_str())
+    .fetch_one(s.pool())
+    .await
+    .unwrap();
+    assert_eq!(peers, 2);
+    let review = claim(&s).await;
+    let notes = review["memories"].as_array().unwrap();
+    assert!(notes.iter().any(|m| m["id"] == *target));
+    assert!(notes.iter().any(|m| m["id"] == new["ids"][0]));
+}
+
+#[tokio::test]
+async fn incomplete_focus_group_protects_the_old_note_even_on_anchor_only_fallback() {
+    for unsafe_peer in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Service::open(dir.path().join("db")).await.unwrap();
+        let old = capture(&s, "Local").await;
+        let target = &old["ids"][0];
+        let new = correction(&s, &old).await;
+        if unsafe_peer {
+            write(
+                &s,
+                "memories.update",
+                json!({
+                    "id":new["ids"][0],"expected_revision":1,"summary":"Authorization: fixture"
+                }),
+            )
+            .await;
+        } else {
+            sqlx::query(
+                "INSERT INTO maintenance_input_limits(memory_id,config_id,input_cap,failures)
+                VALUES(?,'tiny',1,1)",
+            )
+            .bind(target.as_str())
+            .execute(s.pool())
+            .await
+            .unwrap();
+        }
+        s.maintenance_control("run").await.unwrap();
+        sqlx::query("UPDATE background_jobs SET due_at=0 WHERE memory_id=?")
+            .bind(target.as_str())
+            .execute(s.pool())
+            .await
+            .unwrap();
+        let lease = s
+            .maintenance_next_for(110_000, "tiny")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease["anchor"], *target);
+        assert!(
+            lease["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["id"] != new["ids"][0])
+        );
+        for mut action in [
+            json!({"action":"archive","source":target}),
+            json!({"action":"update","source":target,"content":"A premature revision."}),
+        ] {
+            action["reason"] = json!("Partial evidence");
+            let err = s
+                .maintenance_finish(id(&lease), json!({"actions":[action]}))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "protected_change");
+        }
+        s.maintenance_finish(id(&lease), skip()).await.unwrap();
+        let peers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM background_jobs
+            WHERE due_at IS NOT NULL AND hint_group IS NOT NULL",
+        )
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert_eq!(peers, 2);
+    }
+}
+
+async fn focus_pair(s: &Service) -> (Value, Value) {
+    let a = write(
+        s,
+        "capture",
+        json!({
+            "idempotency_key":Uuid::now_v7().to_string(),"project_name":"Local",
+            "memories":[{"title":"Build","kind":"fact","content":"Use Make."}]
+        }),
+    )
+    .await;
+    let b = write(
+        s,
+        "capture",
+        json!({
+            "idempotency_key":Uuid::now_v7().to_string(),"project_id":a["project_id"],
+            "focus_ids":a["ids"],"memories":[
+                {"title":"Compile","kind":"fact","content":"Use Cargo."},
+                {"title":"Style","kind":"preference","content":"Prefer headings."}
+            ]
+        }),
+    )
+    .await;
+    (a, b)
+}
+
+async fn shared_ticket(s: &Service) -> (String, i64, i64) {
+    sqlx::query_as(
+        "SELECT hint_group,due_at,generation FROM background_jobs WHERE project_id IS NULL",
+    )
+    .fetch_one(s.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn overlapping_corrections_regroup_the_whole_project_group_and_invalidate_old_archive() {
+    for in_flight in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Service::open(dir.path().join("db")).await.unwrap();
+        let (a, b) = focus_pair(&s).await;
+        let old = &a["ids"][0];
+        let lease = if in_flight {
+            sqlx::query("UPDATE background_jobs SET due_at=0 WHERE project_id IS NOT NULL")
+                .execute(s.pool())
+                .await
+                .unwrap();
+            let review = s.maintenance_next(110_000).await.unwrap().unwrap();
+            assert_eq!(review["memories"].as_array().unwrap().len(), 2);
+            Some(review)
+        } else {
+            // Only A has a long cooldown. C focuses B, never A directly.
+            sqlx::query("UPDATE background_jobs SET due_at=unixepoch()+3600 WHERE memory_id=?")
+                .bind(old.as_str())
+                .execute(s.pool())
+                .await
+                .unwrap();
+            None
+        };
+        let untouched = shared_ticket(&s).await;
+        let (generation, latest): (i64, i64) = sqlx::query_as(
+            "SELECT max(generation),max(due_at) FROM background_jobs WHERE project_id IS NOT NULL",
+        )
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        let c = correction(&s, &b).await;
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT hint_group,due_at,generation FROM background_jobs WHERE project_id IS NOT NULL",
+        )
+        .fetch_all(s.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|(g, d, v)| *g == rows[0].0 && *d == rows[0].1 && *v > generation)
+        );
+        if let Some(lease) = lease {
+            let err = s
+                .maintenance_finish(
+                    id(&lease),
+                    json!({"actions":[{
+                        "action":"archive","source":old,"reason":"Old assessment"
+                    }]}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, 412);
+            s.maintenance_defer(id(&lease), 86_400).await.unwrap();
+        } else {
+            assert_eq!(rows[0].1, latest);
+        }
+        assert_eq!(shared_ticket(&s).await, untouched);
+        sqlx::query(
+            "UPDATE background_jobs SET due_at=0 WHERE project_id IS NOT NULL AND due_at=?",
+        )
+        .bind(rows[0].1)
+        .execute(s.pool())
+        .await
+        .unwrap();
+        let review = s.maintenance_next(110_000).await.unwrap().unwrap();
+        let notes = review["memories"].as_array().unwrap();
+        assert_eq!(notes.len(), 3);
+        for expected in [old, &b["ids"][0], &c["ids"][0]] {
+            assert!(notes.iter().any(|note| note["id"] == *expected));
+        }
+    }
+}
+
+#[tokio::test]
+async fn partial_review_retries_all_pending_peers_together_without_shortening_backoff() {
+    for defer in [false, true] {
+        for cooldown in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Service::open(dir.path().join("db")).await.unwrap();
+            let (a, b) = focus_pair(&s).await;
+            let untouched = shared_ticket(&s).await;
+            sqlx::query(
+                "INSERT INTO maintenance_input_limits(memory_id,config_id,input_cap,failures)
+                VALUES(?,'tiny',1,1)",
+            )
+            .bind(a["ids"][0].as_str())
+            .execute(s.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE background_jobs SET due_at=CASE WHEN memory_id=? THEN 0
+                WHEN ? THEN unixepoch()+172800 ELSE 1 END WHERE project_id IS NOT NULL",
+            )
+            .bind(a["ids"][0].as_str())
+            .bind(cooldown)
+            .execute(s.pool())
+            .await
+            .unwrap();
+            let prior: i64 = sqlx::query_scalar(
+                "SELECT max(due_at) FROM background_jobs WHERE project_id IS NOT NULL",
+            )
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+            let review = s
+                .maintenance_next_for(110_000, "tiny")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(review["memories"].as_array().unwrap().len(), 1);
+            if defer {
+                s.maintenance_defer(id(&review), 3600).await.unwrap();
+            } else {
+                s.maintenance_finish(id(&review), skip()).await.unwrap();
+            }
+            let times: Vec<i64> = sqlx::query_scalar(
+                "SELECT due_at FROM background_jobs WHERE project_id IS NOT NULL",
+            )
+            .fetch_all(s.pool())
+            .await
+            .unwrap();
+            assert_eq!(times.len(), 2);
+            assert_eq!(times[0], times[1]);
+            assert!(times[0] > 1);
+            if cooldown {
+                assert_eq!(times[0], prior);
+            }
+            assert_eq!(shared_ticket(&s).await, untouched);
+            // Simulate expiry of just this deadline. A normal window can
+            // now lease both records without a global queue reset.
+            sqlx::query(
+                "UPDATE background_jobs SET due_at=0 WHERE project_id IS NOT NULL AND due_at=?",
+            )
+            .bind(times[0])
+            .execute(s.pool())
+            .await
+            .unwrap();
+            let full = s.maintenance_next(110_000).await.unwrap().unwrap();
+            let notes = full["memories"].as_array().unwrap();
+            assert_eq!(notes.len(), 2);
+            for expected in [&a["ids"][0], &b["ids"][0]] {
+                assert!(notes.iter().any(|note| note["id"] == *expected));
+            }
+        }
+    }
+}

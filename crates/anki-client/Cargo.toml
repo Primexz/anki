@@ -21,3 +21,4 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+rustix = { version = "1", features = ["fs"] }

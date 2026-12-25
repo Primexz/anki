@@ -401,6 +401,94 @@ test('Memories filters and inspector preserve the current row on laptop and phon
   }
 })
 
+test('graph and browse show saved references and only copy a safe local check', async ({
+  page,
+}) => {
+  const server = await frontend('http://127.0.0.1:1')
+  const ref = {
+    path: 'src/ledger.ts',
+    symbol: 'Ledger.update',
+    branch: 'feat/' + 'a'.repeat(80) + '$(test)',
+    commit: 'abc12345'.repeat(5),
+    hash: 'sha256:' + 'fedcba98'.repeat(8),
+  }
+  const memory = {
+    id: 'mem_' + crypto.randomUUID(),
+    title: 'Ledger updates',
+    content: 'Save the balance.',
+    kind: 'note',
+    status: 'active',
+    importance: 'normal',
+    revision: 1,
+    updated_at: '2026-01-01',
+    tags: [],
+    references: [ref, { path: 'legacy.ts', commit: 'v1' }],
+  }
+  const unsafe = { ...memory, id: 'mem_bad;echo', title: 'Unsafe ID' }
+  const plain = { ...memory, id: 'mem_plain', title: 'No references', references: [] }
+  const memories = [memory, unsafe, plain]
+  const inspector = page.getByRole('complementary', { name: 'Memory details' })
+  const copy = inspector.getByRole('button', { name: 'Copy verification command' })
+  const command = 'anki verify ' + memory.id
+  const writes: string[] = []
+  try {
+    await page.exposeFunction('recordCopy', (text: string) => writes.push(text))
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: Reflect.get(window, 'recordCopy') },
+        configurable: true,
+      })
+    })
+    await page.route('**/api/1.0/**', (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/projects')) return route.fulfill({ json: { projects: [] } })
+      if (path.endsWith('/graph')) return route.fulfill({ json: { nodes: memories, edges: [] } })
+      if (path.endsWith('/memories')) return route.fulfill({ json: { memories } })
+      const entry = memories.find((m) => path.endsWith('/memories/' + encodeURIComponent(m.id)))
+      return entry ? route.fulfill({ json: entry }) : route.abort()
+    })
+    await page.goto(server.url + '/graph')
+    await page.getByRole('button', { name: memory.title }).press('Enter')
+    await expect(inspector.getByRole('heading', { name: 'Saved code references' })).toBeVisible()
+    for (const value of [ref.path, ref.symbol, ref.branch, 'legacy.ts', 'v1', command])
+      await expect(inspector.getByText(value, { exact: true })).toBeVisible()
+    await expect(inspector.getByRole('link')).toHaveCount(0)
+    await copy.click()
+    await expect(inspector.getByRole('status')).toHaveText('Command copied.')
+    expect(writes).toEqual([command])
+    await inspector.getByRole('button', { name: 'Close memory' }).click()
+    await sidebar(page, 'Memories').click()
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.getByRole('button', { name: memory.title }).click()
+    for (const [exact, short] of [
+      [ref.commit, 'abc12345abc1…'],
+      [ref.hash, 'sha256:fedcba98fedc…'],
+    ]) {
+      const value = inspector.getByText(exact, { exact: true })
+      await expect(value).toBeHidden()
+      await inspector.locator('summary').filter({ hasText: short }).press('Enter')
+      await expect(value).toBeVisible()
+    }
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+    await copy.click()
+    await expect(inspector.getByRole('status')).toContainText('copy the command manually')
+    await expect(inspector.getByText(command, { exact: true })).toBeVisible()
+    await expectNoOverflow(page)
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: unsafe.title }).click()
+    await expect(inspector.getByText(ref.path)).toBeVisible()
+    await expect(inspector).not.toContainText('anki verify')
+    await expect(copy).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: plain.title }).click()
+    await expect(inspector.getByRole('heading', { name: plain.title })).toBeVisible()
+    await expect(inspector.getByText('Saved code references')).toHaveCount(0)
+    await expect(copy).toHaveCount(0)
+  } finally {
+    server.close()
+  }
+})
+
 test('unknown projects and unknown pages fall back independently', async ({ page }) => {
   const server = await frontend('http://127.0.0.1:1')
   try {
