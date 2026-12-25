@@ -2,6 +2,16 @@
 <h1 align="center">Anki</h1>
 <p align="center">Persistent, searchable memory for coding agents across sessions.</p>
 
+Anki is a self-hosted memory server for Codex, Claude Code and other MCP clients. Agents share project decisions and verified fixes across sessions. For each task, Anki returns the most relevant excerpts within a configurable token budget.
+
+## How it works
+
+Anki stores memories in SQLite on your machine or a private server.
+
+- **Capture** — Agents use MCP to save decisions and verified fixes for each project. Personal preferences carry across projects.
+- **Recall** — Hooks surface short, ranked snippets from your project and shared notes. Agents can fetch a full note or a single section on demand.
+- **Review** — Explore linked notes in the web UI or [search from the CLI](docs/guide.md). Edit or archive outdated advice.
+
 ## Install
 
 **Homebrew** (if available)
@@ -34,7 +44,7 @@ With the UI installed, open [127.0.0.1:7391](http://127.0.0.1:7391/), paste the 
 
 As owner, run `anki token create coding-agent --save` for a trusted local agent if `~/.anki/agent.token` is missing. Run `anki project init` at a new project’s root. See [remote setup and project binding](docs/guide.md#agents).
 
-Choose one client. Hooks recall relevant notes. Automatic capture is on by default.
+Choose your client. The default hooks enable recall and automatic capture.
 
 **Codex**
 
@@ -54,11 +64,23 @@ Restart the agent. Check `/mcp`, review commands in `/hooks` before trusting the
 
 ## Local embeddings
 
-For local semantic search, download BGE from Hugging Face (about 134 MB).
+Anki searches keywords and exact code identifiers out of the box. Embeddings add matches by meaning, so `login failures` can find a note about expired sessions.
+
+These commands download `BAAI/bge-small-en-v1.5` from Hugging Face (about 134 MB) and start indexing notes in the background. The model runs on your Anki server without an API key.
 
 ```sh
 anki embeddings install && anki embeddings enable
 anki embeddings status
 ```
 
-[Background maintenance](docs/guide.md#background-maintenance) · [Deployment](deploy/README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
+With embeddings enabled, MCP combines keyword and semantic results by default. In the CLI, use `anki search "login failures" --semantic`.
+
+## Background maintenance
+
+Anki checks for missing or outdated search entries and repairs them locally. This runs automatically without an LLM.
+
+**Model review is off by default.** If enabled, Anki can send full notes, revision history and shared preferences to an OpenAI-compatible provider. Anki validates the model’s suggestions before automatically linking, merging, editing or archiving notes.
+
+[Configure model review](docs/guide.md#background-maintenance) or check its status with `anki maintenance status`.
+
+[User guide](docs/guide.md) · [Deployment](deploy/README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

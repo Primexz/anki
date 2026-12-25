@@ -33,5 +33,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = "5"
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

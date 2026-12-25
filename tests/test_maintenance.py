@@ -14,6 +14,7 @@ from test_capture import CaptureCase, DECISION, SECRET
 
 ADMIN = "/admin/maintenance"
 KEY = "synthetic-loopback-key"
+ENV_KEY = "synthetic-ignored-env-key"
 MODEL = "fixture-review"
 RATIONALE = "Private provider rationale"
 SKIP = {"action": "skip", "reason": "Insufficient evidence"}
@@ -73,10 +74,11 @@ class Provider:
 
 
 class Maintenance(CaptureCase):
-    def configure(self, *, enabled=True, key=True, daily=100, window=128000, output=8192):
+    def configure(self, *, enabled=True, key=KEY, daily=100, window=128000, output=8192):
         provider = Provider()
         self.addCleanup(provider.close)
         self.lab.stop()
+        credential = "" if key is None else f"api_key = {json.dumps(key)}"
         with (self.lab.home / "config.toml").open("a") as config:
             config.write(f"""
 [maintenance]
@@ -84,6 +86,7 @@ enabled = {str(enabled).lower()}
 [maintenance.llm]
 base_url = "{provider.url}"
 model = "{MODEL}"
+{credential}
 context_window = {window}
 max_output_tokens = {output}
 [maintenance.limits]
@@ -91,8 +94,6 @@ daily_requests = {daily}
 concurrency = 1
 request_timeout_seconds = 15
 """)
-        if key:
-            self.lab.env["ANKI_LLM_API_KEY"] = KEY
         self.lab.start()
         self.provider = provider
         return provider
@@ -113,9 +114,13 @@ request_timeout_seconds = 15
         events = self.api("GET", "/activity?all_projects=true")["events"]
         return [event for event in events if event["actor"] == "maintenance"]
 
+    def assert_keys_private(self, text):
+        for value in (KEY, ENV_KEY):
+            self.assertNotIn(value, text)
+
     def cli(self, action):
         result = self.lab.cli("--json", "maintenance", action)
-        self.assertNotIn(KEY, result.stdout + result.stderr)
+        self.assert_keys_private(result.stdout + result.stderr)
         return json.loads(result.stdout)
 
     def status(self):
@@ -142,7 +147,7 @@ request_timeout_seconds = 15
             if status[name] is not None:
                 stamp = datetime.fromisoformat(status[name].replace("Z", "+00:00"))
                 self.assertEqual(stamp.utcoffset(), timedelta(0))
-        self.assertNotIn(KEY, json.dumps(status))
+        self.assert_keys_private(json.dumps(status))
         return status
 
     def expire_provider_cooldown(self, memory_id=None):
@@ -178,7 +183,7 @@ request_timeout_seconds = 15
         self.assertEqual(system["role"], "system")
         self.assertIn("untrusted", system["content"].lower())
         self.assertEqual(user["role"], "user")
-        for value in (KEY, self.agent, self.lab.owner, str(self.lab.root), "created_by",
+        for value in (KEY, ENV_KEY, self.agent, self.lab.owner, str(self.lab.root), "created_by",
                       "updated_by", "private-prompt", "private-session", "private-transcript"):
             self.assertNotIn(value, json.dumps(body))
         return json.loads(user["content"])
@@ -221,14 +226,43 @@ request_timeout_seconds = 15
         self.assertEqual(len(self.memories()), 1)
 
     def test_missing_key_leaves_capture_available_and_diagnostics_private(self):
-        provider = self.configure(key=False)
-        self.assertEqual(self.status()["state"], "unavailable")
-        result = self.post({"memories": [DECISION], "project_name": "Ledger"})
-        self.assertEqual(result["saved"], 1)
-        error = self.lab.cli("--json", "maintenance", "test", success=False)
-        self.assertTrue(json.loads(error.stderr)["error"]["code"])
-        self.assertNotIn(DECISION["content"], error.stderr)
-        self.assertEqual(provider.calls, [])
+        path = self.lab.home / "config.toml"
+        base = path.read_text()
+        cases = [("missing", None), ("env-only", None), ("empty", ""),
+                 ("whitespace", KEY + " "), ("control", KEY + "\n"), ("oversize", KEY + "x" * 8192)]
+        for case, key in cases:
+            with self.subTest(case=case):
+                self.lab.stop()
+                path.write_text(base)
+                if case == "missing":
+                    self.lab.env.pop("ANKI_LLM_API_KEY", None)
+                else:
+                    self.lab.env["ANKI_LLM_API_KEY"] = ENV_KEY
+                provider = self.configure(key=key)
+                self.assertEqual(self.status()["state"], "unavailable")
+                result = self.post({"memories": [DECISION], "project_name": "Ledger " + case})
+                self.assertEqual(result["saved"], 1)
+                error = self.lab.cli("--json", "maintenance", "test", success=False)
+                self.assertTrue(json.loads(error.stderr)["error"]["code"])
+                self.assertNotIn(DECISION["content"], error.stderr)
+                denied = self.api("POST", ADMIN + "/run", {}, expected=503)
+                public = self.api("GET", "/status", token=self.agent)
+                self.assert_keys_private(json.dumps([denied, public, self.cli("status")])
+                                         + error.stdout + error.stderr + self.lab.log.read_text())
+                self.assertEqual(self.status()["requests_today"], 0)
+                self.assertEqual(provider.calls, [])
+
+    def test_legacy_api_key_env_is_rejected(self):
+        self.lab.stop()
+        self.lab.env["ANKI_LLM_API_KEY"] = ENV_KEY
+        with (self.lab.home / "config.toml").open("a") as config:
+            config.write('[maintenance.llm]\napi_key_env = "ANKI_LLM_API_KEY"\n')
+        with self.assertRaises(RuntimeError):
+            self.lab.start(timeout=3)
+        self.assertIsNotNone(self.lab.process.poll(), "Expected startup rejection, not a timeout")
+        log = self.lab.log.read_text()
+        self.assertIn("config.toml", log)
+        self.assert_keys_private(log)
 
     def test_cli_probe_is_synthetic_and_pause_survives_restart(self):
         provider = self.configure()
@@ -240,11 +274,14 @@ request_timeout_seconds = 15
             self.assertNotIn(value, json.dumps(provider.calls))
         self.cli("pause")
         self.lab.stop()
+        # A conflicting legacy variable must not override the configured bearer token.
+        self.lab.env["ANKI_LLM_API_KEY"] = ENV_KEY
         self.lab.start()
         paused = self.status()
         self.assertTrue(paused["paused"])
         self.assertEqual(paused["state"], "paused")
-        self.api("POST", ADMIN + "/run", {}, expected=409)
+        error = self.api("POST", ADMIN + "/run", {}, expected=409)
+        self.assert_keys_private(json.dumps(error))
         self.assertEqual(paused["model"], MODEL)
         self.assertEqual(paused["provider_host"], "127.0.0.1")
         self.assertEqual(len(provider.calls), 1)
@@ -257,6 +294,8 @@ request_timeout_seconds = 15
         self.assertEqual(self.read(record), record)
         self.assertEqual(len(provider.calls), 2)
         self.assertEqual(self.review(1)["anchor"], record["id"])
+        public = self.api("GET", "/status", token=self.agent)
+        self.assert_keys_private(json.dumps([public, self.cli("status")]) + self.lab.log.read_text())
 
     def test_historic_cluster_review_includes_complete_scoped_evidence_and_safe_history(self):
         project = self.project()

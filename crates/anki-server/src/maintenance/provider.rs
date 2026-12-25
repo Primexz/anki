@@ -31,7 +31,7 @@ Use full content. Never shorten lossily. Keep all facts, exceptions, provenance,
 pub(super) struct Llm {
     base_url: String,
     pub model: String,
-    api_key_env: String,
+    api_key: String,
     pub context_window: usize,
     max_output_tokens: usize,
 }
@@ -41,7 +41,7 @@ impl Default for Llm {
         Self {
             base_url: String::new(),
             model: String::new(),
-            api_key_env: "ANKI_LLM_API_KEY".into(),
+            api_key: String::new(),
             context_window: 128_000,
             max_output_tokens: 8192,
         }
@@ -49,6 +49,11 @@ impl Default for Llm {
 }
 
 impl Llm {
+    #[cfg(unix)]
+    pub(super) fn has_api_key(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+
     fn endpoint(&self) -> Option<Url> {
         let mut url = Url::parse(&self.base_url).ok()?;
         let host = url.host_str()?;
@@ -393,15 +398,7 @@ impl Provider {
     pub fn new(schedule: &Schedule) -> Option<Self> {
         let llm = &schedule.llm;
         let endpoint = llm.endpoint()?;
-        if llm.api_key_env.is_empty()
-            || !llm
-                .api_key_env
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        {
-            return None;
-        }
-        let key = std::env::var(&llm.api_key_env).ok()?;
+        let key = &llm.api_key;
         if llm.model.trim().is_empty()
             || key.is_empty()
             || key.len() > 8192
@@ -552,6 +549,27 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rotating_a_valid_key_keeps_the_config_id_and_sensitive_header() {
+        let mut schedule = Schedule {
+            llm: Llm {
+                base_url: "http://127.0.0.1/v1".into(),
+                model: "fixture".into(),
+                api_key: "x".repeat(8192),
+                ..Llm::default()
+            },
+            ..Schedule::default()
+        };
+        let first = Provider::new(&schedule).unwrap();
+        assert!(first.authorization.is_sensitive());
+        schedule.llm.api_key.push('x');
+        assert!(Provider::new(&schedule).is_none());
+        schedule.llm.api_key = "rotated-fixture-key".into();
+        let rotated = Provider::new(&schedule).unwrap();
+        assert_eq!(first.config_id, rotated.config_id);
+        assert!(rotated.authorization.is_sensitive());
+    }
 
     #[test]
     fn static_prompt_examples_are_valid_and_fit_the_original_window() {

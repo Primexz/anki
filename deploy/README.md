@@ -38,7 +38,7 @@ cd "anki-$tag-$target"
 ./anki --version
 ```
 
-[Back up](#backup-and-restore) before replacing an installation. For native use, install from the extracted directory. Persist the PATH setting in your shell profile.
+Install from the extracted directory. Save the PATH setting in your shell profile.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -99,7 +99,5 @@ docker compose up -d --no-build --wait
 ```
 
 Check status, search and revisions before reconnecting clients. Restore retains the target owner token, discards agent credentials and pauses external review. Issue fresh agent tokens and check consent and usage before `anki maintenance resume`.
-
-To roll back, preserve the upgraded home. Restore the pre-upgrade snapshot with the previous version into a fresh home or volume. Reconcile later writes separately.
 
 For a mistaken merge, try `anki undo MERGE_ID`. Purging the source permanently deletes its history and leaves copied text in the target and backups.

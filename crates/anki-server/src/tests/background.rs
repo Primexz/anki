@@ -9,6 +9,7 @@ use tokio::{
 
 const ADMIN: &str = "/admin/maintenance";
 const MODEL: &str = "fixture-model";
+const API_KEY: &str = "synthetic-review-key";
 const CANARY: &str = "private_provider_detail_7492";
 
 struct Provider {
@@ -70,41 +71,34 @@ impl Provider {
     }
 
     async fn configure(&self, f: &mut Fixture, enabled: bool, daily: u32) {
-        // Cargo supplies this known non-secret value per test binary. Never
-        // change process-global environment variables in parallel tests.
-        assert_eq!(
-            std::env::var("CARGO_PKG_NAME").as_deref(),
-            Ok("anki-server")
-        );
-        fs::write(
-            f.home.path().join("config.toml"),
-            format!(
-                r#"
+        f.write_provider_config(&format!(
+            r#"
             [maintenance]
             enabled = {enabled}
             [maintenance.llm]
             base_url = "{}"
             model = "{MODEL}"
-            api_key_env = "CARGO_PKG_NAME"
+            api_key = "{API_KEY}"
             [maintenance.limits]
             daily_requests = {daily}
             request_timeout_seconds = 5
         "#,
-                self.url
-            ),
-        )
-        .unwrap();
+            self.url
+        ));
         f.restart().await;
     }
 
     fn request(&mut self, f: &Fixture) -> Value {
         let (headers, body) = self.requests.try_recv().expect("expected provider request");
-        assert_eq!(headers[header::AUTHORIZATION], "Bearer anki-server");
+        assert_eq!(
+            headers[header::AUTHORIZATION].to_str().unwrap(),
+            format!("Bearer {API_KEY}")
+        );
         assert_eq!(body["model"], MODEL);
         assert_eq!(body["max_tokens"], 8192);
         assert_eq!(body["response_format"]["type"], "json_object");
         assert!(!body.to_string().contains(&f.owner));
-        assert!(!body.to_string().contains("Bearer anki-server"));
+        assert!(!body.to_string().contains(API_KEY));
         let messages = body["messages"].as_array().unwrap();
         assert!(messages.iter().any(|m| m["role"] == "system"));
         let user = messages.iter().find(|m| m["role"] == "user").unwrap();
@@ -324,6 +318,44 @@ async fn capture_hints_are_bounded_idempotent_and_need_no_new_project_notes() {
 
 fn skip() -> String {
     json!({"actions":[{"action":"skip", "reason":"No change needed"}]}).to_string()
+}
+
+#[tokio::test]
+async fn missing_or_invalid_key_prevents_dispatch_and_quota_use() {
+    let mut f = Fixture::new().await;
+    let provider = Provider::completion(skip()).await;
+    for key in [
+        "",
+        "api_key = ''",
+        "api_key = '   '",
+        "api_key = 'bad key'",
+        r#"api_key = "bad\nkey""#,
+    ] {
+        f.write_provider_config(&format!(
+            r#"[maintenance]
+                enabled = true
+                [maintenance.llm]
+                base_url = "{}"
+                model = "{MODEL}"
+                {key}"#,
+            provider.url
+        ));
+        f.restart().await;
+        f.send(
+            "POST",
+            "/admin/maintenance/test",
+            &f.owner,
+            json!({}),
+            &[],
+            503,
+        )
+        .await;
+        let state = status(&f).await;
+        assert_eq!(state["state"], "unavailable");
+        assert_eq!(state["last_error"], "provider_not_configured");
+        assert_eq!(state["requests_today"], 0);
+        assert!(provider.requests.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -687,12 +719,7 @@ async fn failed_pass(f: &mut Fixture, provider: &mut Provider, daily_limit: u32)
         .await;
     for value in [&result, &activity] {
         let wire = value.to_string();
-        for secret in [
-            CANARY,
-            "Bearer anki-server",
-            "Quartz journal",
-            &provider.url,
-        ] {
+        for secret in [CANARY, API_KEY, "Quartz journal", &provider.url] {
             assert!(!wire.contains(secret));
         }
     }
@@ -783,7 +810,7 @@ async fn provider_outage_and_throttling_keep_work_pending_without_echoing_errors
         let mut provider = Provider::start(
             code,
             json!({"error":{"message":
-            format!("Bearer anki-server {CANARY} Quartz journal")}}),
+            format!("Bearer {API_KEY} {CANARY} Quartz journal")}}),
         )
         .await;
         let (state, _) = failed_pass(&mut f, &mut provider, 100).await;

@@ -47,7 +47,7 @@ weekly_days = 7
 [maintenance.llm]
 # base_url = "https://api.openai.com/v1"
 # model = "your-model"
-api_key_env = "ANKI_LLM_API_KEY"
+api_key = ""
 context_window = 128000
 max_output_tokens = 8192
 

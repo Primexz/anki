@@ -1,6 +1,14 @@
 use super::*;
 use tokio::time::{Duration, sleep, timeout};
 
+impl Fixture {
+    pub(super) fn write_provider_config(&self, config: &str) {
+        let mut file = private_file(&self.home.path().join("config.toml"), false).unwrap();
+        file.set_len(0).unwrap();
+        file.write_all(config.as_bytes()).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn only_the_owner_can_control_server_review_and_public_leases_are_retired() {
     let f = Fixture::new().await;
@@ -91,6 +99,7 @@ fn schedule_config_has_defaults_and_bounded_positive_overrides() {
         "daily_hours=169",
         "weekly_days=366",
         "unexpected=1",
+        "llm.api_key=123",
     ] {
         fs::write(&path, format!("[maintenance]\n{invalid}")).unwrap();
         assert!(Config::load(home.path()).is_err());
@@ -105,6 +114,58 @@ fn schedule_config_has_defaults_and_bounded_positive_overrides() {
         ),
         (15, 48, 7)
     );
+}
+
+#[test]
+fn config_parse_errors_never_reflect_input() {
+    let home = private_home();
+    let path = home.path().join("config.toml");
+    for field in ["unknown='fixture-value'", "api_key='fixture-value"] {
+        fs::write(&path, format!("[maintenance.llm]\n{field}")).unwrap();
+        let err = Config::load(home.path()).err().unwrap();
+        assert_eq!(format!("{err:#}"), "invalid config.toml");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn provider_key_requires_a_private_regular_file_without_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let home = private_home();
+    let path = home.path().join("config.toml");
+    let other = home.path().join("other");
+    let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(Config::load(home.path()).is_ok());
+    assert!(!path.exists());
+    fs::write(&path, "[maintenance.llm]\napi_key=''").unwrap();
+    mode(0o644);
+    assert!(Config::load(home.path()).is_ok());
+
+    // A configured key needs protection even when review is disabled.
+    fs::write(&path, "[maintenance.llm]\napi_key='fixture-value'").unwrap();
+    for unsafe_mode in [0o644, 0o640, 0o700] {
+        mode(unsafe_mode);
+        let err = Config::load(home.path()).err().unwrap().to_string();
+        assert!(err.contains("chmod 600"));
+        assert!(!err.contains("fixture-value"));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            unsafe_mode
+        );
+    }
+    for private_mode in [0o400, 0o600] {
+        mode(private_mode);
+        assert!(Config::load(home.path()).is_ok());
+    }
+    fs::hard_link(&path, &other).unwrap();
+    assert!(Config::load(home.path()).is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(Config::load(home.path()).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(Config::load(home.path()).is_err());
 }
 
 #[tokio::test]
@@ -164,23 +225,19 @@ async fn with_loopback(
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut f = Fixture::new().await;
-    fs::write(
-        f.home.path().join("config.toml"),
-        format!(
-            r#"
+    f.write_provider_config(&format!(
+        r#"
         [maintenance]
         enabled=true
         [maintenance.llm]
         base_url="http://{address}/v1"
         model="loopback"
-        api_key_env="CARGO_PKG_NAME"
+        api_key="fixture-review-key"
         [maintenance.limits]
         request_timeout_seconds=5
         {limits}
     "#
-        ),
-    )
-    .unwrap();
+    ));
     f.restart().await;
     (f, server)
 }
@@ -284,13 +341,12 @@ async fn racing_probes_share_atomic_quota_and_cannot_follow_redirects() {
 }
 
 #[tokio::test]
-async fn provider_cannot_echo_the_environment_secret_in_a_json_escape() {
-    // The test provider sees only Cargo's synthetic non-secret package name.
+async fn provider_cannot_echo_the_configured_key_in_a_json_escape() {
     let router = axum::Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(|| async {
             axum::Json(json!({"choices":[{"message":{"role":"assistant",
-            "content":r#"{"actions":[{"action":"skip","reason":"prefix anki\u002dserver suffix"}]}"#
+            "content":r#"{"actions":[{"action":"skip","reason":"prefix fixture\u002dreview-key suffix"}]}"#
         },"finish_reason":"stop"}]}))
         }),
     );
@@ -310,7 +366,7 @@ async fn provider_cannot_echo_the_environment_secret_in_a_json_escape() {
     assert_eq!(state["last_error_detail"], "invalid_actions");
     assert!(response.get("last_error_detail").is_none());
     for value in [response, state] {
-        assert!(!value.to_string().contains("anki-server"));
+        assert!(!value.to_string().contains("fixture-review-key"));
         assert!(!value.to_string().contains("prefix"));
     }
     server.abort();
@@ -389,7 +445,7 @@ async fn overflow_is_scoped_to_one_anchor_and_model_and_clears_after_success() {
     let changed = fs::read_to_string(&path)
         .unwrap()
         .replace("loopback", "different-model");
-    fs::write(path, changed).unwrap();
+    f.write_provider_config(&changed);
     f.restart().await;
     process_until_pending(&f, 0).await;
     assert_eq!(

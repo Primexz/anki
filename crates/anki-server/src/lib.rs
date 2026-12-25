@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicU64},
@@ -39,11 +39,32 @@ struct Server {
 
 impl Config {
     fn load(home: &Path) -> Result<Self> {
-        let config: Self = match fs::read_to_string(home.join("config.toml")) {
-            Ok(raw) => toml::from_str(&raw).map_err(|_| anyhow::anyhow!("invalid config.toml"))?,
-            Err(e) if e.kind() == ErrorKind::NotFound => Self::default(),
-            Err(e) => return Err(e.into()),
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = match options.read(true).open(home.join("config.toml")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).context("open config.toml as a regular file without symlinks"),
         };
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "config.toml must be a regular file");
+        let mut raw = String::new();
+        file.read_to_string(&mut raw)?;
+        // TOML diagnostics can include the source line and its credentials.
+        let config: Self =
+            toml::from_str(&raw).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
+        #[cfg(unix)]
+        if config.maintenance.has_api_key() {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                meta.nlink() == 1 && matches!(meta.mode() & 0o7777, 0o400 | 0o600),
+                "config.toml contains an API key. Remove hard links and run chmod 600 config.toml"
+            );
+        }
         config.maintenance.validate()?;
         Ok(config)
     }

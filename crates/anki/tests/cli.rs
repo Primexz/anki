@@ -135,6 +135,11 @@ fn isolated_configuration() -> Result<()> {
     invoke(dir, &["bootstrap"], "", true)?;
     let owner = fs::read(dir.join("home/owner.token"))?;
     let config = dir.join("home/config.toml");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(config.metadata()?.permissions().mode() & 0o777, 0o600);
+    }
     let defaults: toml::Value = toml::from_str(&fs::read_to_string(&config)?)?;
     assert!(defaults.get("embeddings").is_none());
     assert_eq!(defaults["search"]["default_limit"].as_integer(), Some(5));
@@ -148,10 +153,9 @@ fn isolated_configuration() -> Result<()> {
     assert_eq!(defaults["mcp"]["max_budget"].as_integer(), Some(16000));
     assert_eq!(defaults["mcp"]["default_limit"].as_integer(), Some(10));
     assert_eq!(defaults["maintenance"]["enabled"].as_bool(), Some(false));
-    assert_eq!(
-        defaults["maintenance"]["llm"]["api_key_env"].as_str(),
-        Some("ANKI_LLM_API_KEY")
-    );
+    let llm = &defaults["maintenance"]["llm"];
+    assert!(matches!(llm["api_key"].as_str(), Some("")));
+    assert!(llm.get("api_key_env").is_none());
     assert_eq!(
         defaults["maintenance"]["limits"]["daily_requests"].as_integer(),
         Some(100)

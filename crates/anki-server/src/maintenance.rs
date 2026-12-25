@@ -55,6 +55,11 @@ impl Default for Schedule {
 }
 
 impl Schedule {
+    #[cfg(unix)]
+    pub(super) fn has_api_key(&self) -> bool {
+        self.llm.has_api_key()
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=1440).contains(&self.interval_minutes),
