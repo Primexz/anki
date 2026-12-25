@@ -1,6 +1,13 @@
 <p align="center"><img src="web/public/anki.svg" width="84" height="84" alt=""></p>
 <h1 align="center">Anki</h1>
 <p align="center">Persistent, searchable memory for coding agents across sessions.</p>
+<p align="center">
+  <a href="CONTRIBUTING.md#build-from-source"><img src="https://img.shields.io/badge/Rust_1.95%2B-182532?logo=rust&amp;logoColor=FFB28D" alt="Rust 1.95+"></a>
+  <a href="#how-it-works"><img src="https://img.shields.io/badge/SQLite-182532?logo=sqlite&amp;logoColor=58B9EF" alt="SQLite"></a>
+  <a href="#connect-an-agent"><img src="https://img.shields.io/badge/MCP-182532?logo=modelcontextprotocol&amp;logoColor=70EAC7" alt="MCP"></a>
+  <a href="deploy/README.md#docker"><img src="https://img.shields.io/badge/Docker-182532?logo=docker&amp;logoColor=58B9EF" alt="Docker"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/MIT-182532?logo=opensourceinitiative&amp;logoColor=70EAC7" alt="MIT License"></a>
+</p>
 
 Anki is a self-hosted memory server for Codex, Claude Code and other MCP clients. Agents share project decisions and verified fixes across sessions. For each task, Anki returns the most relevant excerpts within a configurable token budget.
 
