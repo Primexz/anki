@@ -11,7 +11,7 @@ serde_json.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 
-fastembed = { version = "=8.0.0", optional = true, default-features = false, features = ["ort-download-binaries-native-tls", "onig"] }
+fastembed = { version = "=8.1.0", optional = true, default-features = false, features = ["ort-download-binaries-native-tls", "onig"] }
 reqwest = { workspace = true, optional = true, features = ["rustls-tls"] }
 sha2 = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
