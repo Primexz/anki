@@ -6,7 +6,8 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build && test -s dist/index.html
 
-FROM rust:1.95.0-bookworm AS build
+# Prebuilt ONNX Runtime needs newer glibc and libstdc++ in both stages.
+FROM rust:1.95.0-trixie AS build
 WORKDIR /src
 ENV CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG=0
 ARG ANKI_SEMANTIC=true
@@ -23,7 +24,7 @@ RUN if [ "$ANKI_SEMANTIC" = true ]; then \
       cargo build --locked --release --bin anki; \
     else cargo build --locked --release --bin anki --no-default-features; fi
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 anki \
