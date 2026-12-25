@@ -1,0 +1,24 @@
+[package]
+name = "anki-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anki-client.workspace = true
+anki-domain.workspace = true
+anyhow.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rmcp = { version = "3.16", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+schemars = { version = "1", features = ["uuid1"] }
+tokio = { workspace = true, features = ["time"] }
+uuid = { workspace = true, features = ["serde", "v4"] }
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }
+axum.workspace = true

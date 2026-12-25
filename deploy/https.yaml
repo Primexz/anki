@@ -1,0 +1,32 @@
+# Apply on top of compose.yaml. Only Caddy should accept external connections.
+services:
+  anki:
+    ports: !reset []
+    configs:
+      - source: anki-config
+        target: /var/lib/anki/config.toml
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      anki:
+        condition: service_healthy
+    environment:
+      ANKI_HOST: ${ANKI_HOST:?Set ANKI_HOST to your public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+configs:
+  anki-config:
+    content: |
+      [server]
+      allowed_hosts = ["${ANKI_HOST:?Set ANKI_HOST to your public DNS name}"]
+
+volumes:
+  caddy-data:
+  caddy-config:

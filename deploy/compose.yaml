@@ -1,0 +1,24 @@
+name: anki
+
+services:
+  anki:
+    build:
+      context: ..
+      args:
+        ANKI_SEMANTIC: ${ANKI_SEMANTIC:-true}
+    image: ${ANKI_IMAGE:-anki:local}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:7391:7391"
+    volumes:
+      - anki-data:/var/lib/anki
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+volumes:
+  anki-data:

@@ -1,0 +1,164 @@
+{
+  "date_local": "2026-12-22",
+  "profile": "release",
+  "binary_sha256": "90125d6c24e6cfe9e41b15b0ccbdf878488d76c6e84a0b678f71939c5aa9bcba",
+  "version": "1.0.0",
+  "source_files_newer_than_baseline_at_report": true,
+  "host": {
+    "cpu": "Apple M1",
+    "logical_cpus": 8,
+    "ram_gib": 8,
+    "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.7"
+  },
+  "suite": {
+    "total": 19,
+    "acceptance": 17,
+    "offline_benchmark_checks": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 1.644
+  },
+  "corpus": {
+    "name": "anki-synthetic-v1",
+    "judgments": "synthetic single-target",
+    "human_labels": false,
+    "documents": 100000,
+    "sha256": "2c38ed86f1825a4b00f4ac419c07b221deb79259ba0ed3dc31e38739b3c0fc4b",
+    "queries_sha256": "ddb1f802866c1f1283e4d329c2d7d4a2423f1ecf4f52c05260957a270cfee119"
+  },
+  "fixture": {
+    "counts": {
+      "active_memories": 100000,
+      "index_sections": 200000,
+      "indexed_memories": 100000,
+      "revisions": 100000
+    },
+    "initial_population_seconds": 176.712,
+    "insert_seconds": 13.025,
+    "method": "offline-sqlite",
+    "reindex_seconds": 244.229,
+    "sqlite": "3.53.4",
+    "total_seconds": 435.727,
+    "update_check": {
+      "restored": true,
+      "updated_and_searchable": true
+    }
+  },
+  "retrieval": {
+    "mode": "lexical",
+    "budget": 2048,
+    "limit": 10,
+    "warmup": 10,
+    "repeats": 1,
+    "search_latency_and_quality": {
+      "overall": {
+        "n": 1000,
+        "p95_ms": 5.825,
+        "limit_exclusive_ms": 50,
+        "pass": true,
+        "hit_at_5": 0.75,
+        "hits": 750
+      },
+      "identifier": {
+        "n": 250,
+        "p95_ms": 1.032,
+        "limit_exclusive_ms": 15,
+        "pass": true,
+        "hit_at_5": 1,
+        "hits": 250
+      },
+      "keyword": {
+        "n": 250,
+        "p95_ms": 5.039,
+        "limit_exclusive_ms": 50,
+        "pass": true,
+        "hit_at_5": 1,
+        "hits": 250
+      },
+      "paraphrase": {
+        "n": 500,
+        "p95_ms": 6.395,
+        "limit_exclusive_ms": 50,
+        "pass": true,
+        "hit_at_5": 0.5,
+        "hits": 250
+      }
+    },
+    "hit_at_5_minimum": 0.9,
+    "hit_at_5_pass": false,
+    "overall_hit_at_10": 1
+  },
+  "operations": {
+    "seed": 7391,
+    "hook_provider": "codex",
+    "measurements": {
+      "get_by_id": {
+        "n": 100,
+        "p95_ms": 1.652,
+        "limit_exclusive_ms": 10,
+        "pass": true
+      },
+      "create": {
+        "n": 100,
+        "p95_ms": 3.345,
+        "limit_exclusive_ms": 50,
+        "pass": true
+      },
+      "graph_neighborhood": {
+        "n": 100,
+        "p95_ms": 1.647,
+        "limit_exclusive_ms": 50,
+        "pass": true
+      },
+      "populated_restart": {
+        "n": 20,
+        "p95_ms": 3079.655,
+        "limit_exclusive_ms": 2000,
+        "pass": false,
+        "p50_ms": 218.748
+      },
+      "SessionStart": {
+        "n": 100,
+        "p95_ms": 26.928,
+        "limit_exclusive_ms": 100,
+        "pass": true,
+        "injected": 100,
+        "injection_rate": 1,
+        "empty": 0,
+        "unexpected": 0,
+        "errors": 0
+      },
+      "UserPromptSubmit": {
+        "n": 100,
+        "p95_ms": 28.531,
+        "limit_exclusive_ms": 100,
+        "pass": true,
+        "injected": 100,
+        "injection_rate": 1,
+        "empty": 0,
+        "unexpected": 0,
+        "errors": 0
+      }
+    },
+    "write_during_reindex": {
+      "create_error": null,
+      "create_finished_before_reindex_response": false,
+      "create_ms": 487499.478,
+      "create_started_before_reindex_response": true,
+      "created_record_searchable": true,
+      "reindex_ms": 487212.894
+    }
+  },
+  "failed_targets": [
+    "populated_restart_p95",
+    "overall_hit_at_5"
+  ],
+  "baseline_note": "The benchmark used a fixed copy of the release-profile build. Other builds ran concurrently. These results apply only to the measured binary and do not establish performance for a published release.",
+  "caveats": [
+    "Shared host, sequential loopback HTTP, nearest-rank p95, one lexical pass",
+    "Synthetic judgments only. No human, semantic or competitor measurements.",
+    "Offline fixture bypassed API ingestion. Concurrent create was one separate observation."
+  ]
+}

@@ -1,0 +1,24 @@
+[package]
+name = "anki-embeddings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+fastembed = { version = "=8.0.0", optional = true, default-features = false, features = ["ort-download-binaries-native-tls", "onig"] }
+reqwest = { workspace = true, optional = true, features = ["rustls-tls"] }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile.workspace = true
+
+[features]
+semantic = ["dep:fastembed", "dep:reqwest", "dep:sha2", "dep:tempfile"]

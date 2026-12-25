@@ -1,0 +1,28 @@
+name: Feature request
+description: Describe a task you want to accomplish with Anki.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use synthetic examples and omit personal memories, tokens, authorization headers, cookies and API keys.
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What are you trying to do, and where do you use Anki?
+    validations:
+      required: true
+  - type: textarea
+    id: limitation
+    attributes:
+      label: Current limitation
+      description: What gets in the way? Mention any workaround you use.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Give a small example of how the change would help.
+    validations:
+      required: true

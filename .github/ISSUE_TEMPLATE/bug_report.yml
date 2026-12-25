@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible problem with Anki.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. For suspected vulnerabilities, follow SECURITY.md instead.
+        Use synthetic memories. Remove owner and agent tokens, authorization headers, cookies, API keys, personal memory text and identifying paths from commands, output and screenshots. Do not attach databases or backups.
+  - type: input
+    id: version
+    attributes:
+      label: Anki version
+      description: Give the output of `anki --version` or the commit you built.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include your OS, installation method and affected interface. For browser or agent issues, include the client and version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with a disposable Anki home. List the commands or clicks and any relevant settings.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Describe what happened and include any redacted error message.
+    validations:
+      required: true

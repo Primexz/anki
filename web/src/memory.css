@@ -1,0 +1,322 @@
+.inspector {
+  --inset: 20px;
+  position: relative;
+  z-index: 2;
+  flex: none;
+  width: clamp(360px, 30vw, 440px);
+  padding: 0 var(--inset) 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 72px 16px;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.inspector > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  margin: 0 calc(-1 * var(--inset)) 20px;
+  padding: 8px var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+.inspector > header strong {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.memory-detail > div:first-child h2 {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 26px;
+}
+.memory-meta {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.memory-actions .square {
+  width: var(--control-size);
+  padding: 0;
+}
+.memory-actions .memory-delete,
+.reference button:hover svg,
+.memory-links .icon:hover svg {
+  color: var(--constraint);
+}
+.memory-summary {
+  color: var(--text);
+  font-weight: 500;
+}
+.memory-detail .tag {
+  max-width: 100%;
+  white-space: normal;
+}
+.code-ref {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 8px;
+  align-items: start;
+  padding-top: 12px;
+  font-size: 13px;
+}
+.code-ref + .code-ref {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.code-ref svg,
+.code-ref span {
+  color: var(--muted);
+}
+.code-ref span {
+  grid-column: 2;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  font-size: 12px;
+}
+.code-ref span code {
+  color: var(--text);
+}
+.memory-links > .between + .between {
+  border-top: 1px solid var(--line);
+  padding-block: 4px;
+}
+.memory-links > p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.link-row {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border-color: transparent;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 6px;
+  margin-left: -6px;
+}
+.link-row span {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--muted);
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.link-row span svg {
+  width: 15px;
+  height: 15px;
+}
+.link-row:hover {
+  color: var(--accent);
+}
+.memory-detail > small {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.memory-editor,
+.link-dialog,
+.revision-history {
+  overflow-wrap: anywhere;
+}
+.memory-editor textarea {
+  display: block;
+  line-height: 1.5;
+}
+.preview {
+  min-height: 150px;
+  max-height: 300px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.reference-heading {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.reference {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.reference label:first-child {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin-right: calc(var(--control-size) + 10px);
+}
+.reference button {
+  grid-area: 1 / 2;
+  justify-self: end;
+}
+.reference + .reference {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.revision-history details {
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.revision-history summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--fg);
+  padding-block: 10px;
+}
+.revision-history summary:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+.revision-history summary small {
+  display: inline-block;
+  margin-left: 8px;
+  font-weight: 400;
+}
+.revision-history button {
+  white-space: normal;
+  height: auto;
+}
+.revision-diff {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.revision-diff > div {
+  padding: 10px 12px;
+}
+.revision-diff > div + div {
+  border-top: 1px solid var(--line);
+}
+.revision-diff dt {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.revision-diff > div:last-child dt {
+  color: var(--accent);
+}
+.revision-diff dd {
+  white-space: pre-wrap;
+}
+
+.markdown {
+  min-width: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.markdown > * + * {
+  margin-top: 12px;
+}
+.markdown h1 {
+  font-size: 18px;
+}
+.markdown h2 {
+  font-size: 16px;
+}
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.markdown ul,
+.markdown ol {
+  padding-left: 20px;
+  list-style: disc;
+}
+.markdown ol {
+  list-style: decimal;
+}
+.markdown blockquote {
+  border-left: 2px solid var(--border);
+  padding-left: 12px;
+  color: var(--text);
+}
+.markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.markdown hr {
+  border-color: var(--line);
+}
+.markdown table {
+  display: block;
+  overflow-x: auto;
+  width: fit-content;
+  max-width: 100%;
+  font-size: 13px;
+}
+.markdown td,
+.markdown th {
+  min-width: 8ch;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+}
+.markdown th {
+  background: var(--fill);
+  font-weight: 500;
+}
+.markdown pre {
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.markdown :not(pre) > code {
+  background: var(--fill);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 13px;
+}
+
+@media (max-width: 1100px) {
+  .inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(390px, 100%);
+  }
+}
+@media (max-width: 760px) {
+  .inspector {
+    --inset: 16px;
+    inset: auto 0 0;
+    width: 100%;
+    max-height: min(100%, 82dvh);
+    border-top: 1px solid var(--border);
+    border-left: 0;
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+  }
+  .memory-actions button {
+    padding-inline: 8px;
+    gap: 6px;
+  }
+  .revision-history summary small {
+    display: block;
+    margin: 4px 0 0 18px;
+  }
+}

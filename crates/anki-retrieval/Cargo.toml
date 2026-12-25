@@ -1,0 +1,27 @@
+[package]
+name = "anki-retrieval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+pulldown-cmark.workspace = true
+anki-domain.workspace = true
+anki-embeddings.workspace = true
+serde.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+hnsw = "=0.11.0"
+rand_pcg = "0.3.1"
+space = { version = "0.17", default-features = false }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[features]
+semantic = ["anki-embeddings/semantic"]

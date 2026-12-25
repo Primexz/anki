@@ -1,0 +1,510 @@
+//! Local capture policy and short-lived receipts shared by hooks and MCP.
+use crate::{AutomationMode, Config, FileKind, check_home, project_in, read_local};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+use uuid::Uuid;
+
+pub fn enabled(home: &Path) -> Result<bool> {
+    Ok(mode(home)? != AutomationMode::Off)
+}
+
+/// Effective policy, including the legacy master opt-out.
+pub fn mode(home: &Path) -> Result<AutomationMode> {
+    let config = Config::load(home)?;
+    let mode = if config.capture.enabled {
+        config.automation.mode
+    } else {
+        AutomationMode::Off
+    };
+    // A user may opt back in by deleting the config entirely. Revoke existing
+    // receipts on observed opt-out, without creating any state on a new home.
+    if mode == AutomationMode::Off
+        && home
+            .join(STATE)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 2)
+    {
+        let _ = update(home, |reviews, _| {
+            reviews.clear();
+            Ok(())
+        });
+    }
+    Ok(mode)
+}
+
+// Inspect only metadata for the Git directory and its HEAD. Never read
+// HEAD contents, config, or remotes from a repository or worktree.
+fn has_head(dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && dir
+            .join("HEAD")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+}
+
+fn worktree(root: &Path, marker: &Path) -> Result<bool> {
+    let Some(raw) = read_local(marker, FileKind::GitMarker)
+        .map_err(|_| anyhow::anyhow!("invalid Git marker"))?
+    else {
+        return Ok(false);
+    };
+    let Some(target) = raw.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ") else {
+        return Ok(false);
+    };
+    Ok(!target.trim().is_empty()
+        && !target.chars().any(char::is_control)
+        && !target.contains("://")
+        && !target.starts_with("//")
+        && !target.starts_with(r"\\")
+        && has_head(&root.join(target)))
+}
+
+// An invalid inner marker must not silently select an enclosing repository.
+fn git_root(cwd: &Path) -> Result<Option<&Path>> {
+    for dir in cwd.ancestors() {
+        let marker = dir.join(".git");
+        let meta = match marker.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let valid = if meta.is_dir() {
+            has_head(&marker)
+        } else {
+            meta.is_file() && worktree(dir, &marker)?
+        };
+        return Ok(valid.then_some(dir));
+    }
+    Ok(None)
+}
+
+/// Callers resolve explicit project links first. Only the safe basename may
+/// leave the machine, never a path or the contents of a worktree marker.
+pub fn project_name(cwd: &Path) -> Result<Option<String>> {
+    let cwd = cwd.canonicalize()?;
+    let Some(name) = git_root(&cwd)?
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+    else {
+        return Ok(None);
+    };
+    Ok(anki_domain::validate_capture_project_name(name)
+        .ok()
+        .map(|_| name.to_owned()))
+}
+
+const STATE: &str = "capture-reviews.json";
+const LOCK: &str = "capture-reviews.lock";
+const MAX_REVIEWS: usize = 64;
+const TTL_SECS: u64 = 30 * 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+enum Status {
+    Preparing,
+    Pending,
+    Reminded,
+    Complete,
+    Superseded,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    id: Uuid,
+    session: String,
+    turn: Option<String>,
+    scope: String,
+    created: SystemTime,
+    status: Status,
+    batch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_hints: Option<bool>,
+    // Older clients left a pending assignment after capture. Never reissue it.
+    #[serde(default, rename = "maintenance", skip_serializing)]
+    legacy_assignment: bool,
+}
+
+impl Review {
+    fn valid(&self) -> bool {
+        let is_digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        !self.id.is_nil()
+            && is_digest(&self.session)
+            && self.turn.as_deref().is_none_or(is_digest)
+            && is_digest(&self.scope)
+            && self.batch.as_deref().is_none_or(is_digest)
+            && (self.batch.is_some()
+                || (!self.legacy_assignment && self.status != Status::Complete))
+    }
+}
+
+fn digest(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn scope(cwd: &Path) -> Result<String> {
+    let cwd = cwd.canonicalize()?;
+    ensure!(cwd.is_dir(), "invalid review directory");
+    if let Some(id) = project_in(&cwd)? {
+        return Ok(digest(&[b"project", id.as_bytes()]));
+    }
+    // A non-repository directory is only a local nonce boundary. It can never
+    // be used to select a project for a write.
+    let (kind, path) = match git_root(&cwd)? {
+        Some(root) => ("git", root),
+        None => ("directory", cwd.as_path()),
+    };
+    Ok(digest(&[
+        kind.as_bytes(),
+        path.as_os_str().as_encoded_bytes(),
+    ]))
+}
+
+fn identity(
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    for value in [Some(provider), Some(session_id), turn_id]
+        .into_iter()
+        .flatten()
+    {
+        ensure!(
+            !value.trim().is_empty() && value.len() <= 1024,
+            "invalid review identity"
+        );
+    }
+    Ok((
+        digest(&[provider.as_bytes(), session_id.as_bytes()]),
+        turn_id.map(|turn| digest(&[turn.as_bytes()])),
+    ))
+}
+
+fn lock(home: &Path) -> Result<fs::File> {
+    check_home(home)?;
+    let mut dir = fs::DirBuilder::new();
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        dir.mode(0o700);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    dir.recursive(true).create(home)?;
+    check_home(home)?;
+    let path = home.join(LOCK);
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(meta.is_file(), "unsafe review lock"),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let file = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "unsafe review lock");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            meta.mode() & 0o077 == 0 && meta.nlink() == 1,
+            "unsafe review lock"
+        );
+    }
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_millis(75) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+fn edit<T>(home: &Path, run: impl FnOnce(&mut Vec<Review>, SystemTime) -> Result<T>) -> Result<T> {
+    ensure!(enabled(home)?, "automatic capture disabled");
+    update(home, run)
+}
+
+fn update<T>(
+    home: &Path,
+    run: impl FnOnce(&mut Vec<Review>, SystemTime) -> Result<T>,
+) -> Result<T> {
+    let _guard = lock(home)?;
+    let path = home.join(STATE);
+    let raw = read_local(&path, FileKind::Receipts)?;
+    let mut reviews: Vec<Review> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))?;
+    ensure!(reviews.len() <= MAX_REVIEWS, "oversized review state");
+    ensure!(reviews.iter().all(Review::valid), "invalid review state");
+    // Fail closed on receipts predating a configuration change, including
+    // disabling and later re-enabling capture within a turn.
+    let changed = match home.join("config.toml").symlink_metadata() {
+        Ok(meta) => meta.modified()?,
+        Err(e) if e.kind() == ErrorKind::NotFound => UNIX_EPOCH,
+        Err(e) => return Err(e.into()),
+    };
+    let now = SystemTime::now();
+    reviews.retain(|r| {
+        r.created >= changed
+            && now
+                .duration_since(r.created)
+                .is_ok_and(|age| age.as_secs() < TTL_SECS)
+    });
+    for review in reviews.iter_mut().filter(|r| r.legacy_assignment) {
+        review.status = Status::Superseded;
+    }
+    let result = run(&mut reviews, now)?;
+    reviews.drain(..reviews.len().saturating_sub(MAX_REVIEWS));
+    let updated = serde_json::to_string(&reviews)?;
+    if updated != raw.as_deref().unwrap_or("[]") {
+        ensure!(updated.len() <= 32 * 1024, "oversized review state");
+        let mut pending = NamedTempFile::new_in(home)?;
+        pending.write_all(updated.as_bytes())?;
+        pending.flush()?;
+        pending.persist(path)?;
+    }
+    Ok(result)
+}
+
+fn retire(reviews: &mut Vec<Review>, session: &str) {
+    reviews.retain(|r| r.session != session || r.turn.is_some());
+    for r in reviews.iter_mut().filter(|r| r.session == session) {
+        r.status = Status::Superseded;
+    }
+}
+
+/// Reserve a generation before any network wait. An offline prompt must
+/// supersede the previous turn but cannot itself authorize a save or Stop.
+pub fn prepare_prompt(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+    cwd: Option<&Path>,
+) -> Result<Option<Uuid>> {
+    let scope = cwd
+        .filter(|dir| dir.is_absolute())
+        .and_then(|dir| scope(dir).ok());
+    start(
+        home,
+        provider,
+        session_id,
+        turn_id,
+        scope,
+        Status::Preparing,
+    )
+}
+
+/// Activate only the generation that started this request. A late response
+/// must never create a new review or supersede a later prompt.
+pub fn activate_prompt(home: &Path, id: Uuid, cwd: &Path) -> Result<()> {
+    let scope = scope(cwd)?;
+    edit(home, |reviews, _| {
+        let review = reviews
+            .iter_mut()
+            .find(|r| r.id == id && r.status == Status::Preparing && r.scope == scope)
+            .context("stale prompt")?;
+        review.status = Status::Pending;
+        Ok(())
+    })
+}
+
+/// Rotate at every prompt without a turn ID. Keep old named turns as bounded
+/// tombstones so a delayed retry cannot reactivate a superseded review.
+pub fn begin(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+    cwd: &Path,
+) -> Result<Uuid> {
+    start(
+        home,
+        provider,
+        session_id,
+        turn_id,
+        Some(scope(cwd)?),
+        Status::Pending,
+    )?
+    .context("stale review")
+}
+
+fn start(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+    scope: Option<String>,
+    initial: Status,
+) -> Result<Option<Uuid>> {
+    let (session, turn) = identity(provider, session_id, turn_id)?;
+    edit(home, |reviews, now| {
+        if turn.is_some()
+            && let Some(previous) = reviews
+                .iter()
+                .find(|r| r.session == session && r.turn == turn)
+        {
+            let retry = match initial {
+                Status::Preparing => previous.status == Status::Preparing,
+                _ => !matches!(previous.status, Status::Preparing | Status::Superseded),
+            };
+            return Ok((retry && Some(&previous.scope) == scope.as_ref()).then_some(previous.id));
+        }
+        retire(reviews, &session);
+        let Some(scope) = scope else {
+            return Ok(None);
+        };
+        let id = Uuid::new_v4();
+        reviews.push(Review {
+            id,
+            session,
+            turn,
+            scope,
+            created: now,
+            status: initial,
+            batch: None,
+            send_hints: None,
+            legacy_assignment: false,
+        });
+        Ok(Some(id))
+    })
+}
+
+fn current(reviews: &mut [Review], id: Uuid) -> Result<&mut Review> {
+    reviews
+        .iter_mut()
+        .find(|r| r.id == id && !matches!(r.status, Status::Preparing | Status::Superseded))
+        .context("invalid or expired review")
+}
+
+/// Reserve the digest under the same lock as completion. An interrupted save
+/// can retry identical bytes, but a reservation alone never satisfies Stop.
+pub fn validate_review(home: &Path, review_id: Uuid, cwd: &Path, batch: &[u8]) -> Result<()> {
+    let scope = scope(cwd)?;
+    let hash = digest(&[batch]);
+    edit(home, |reviews, _| {
+        let review = current(reviews, review_id)?;
+        ensure!(review.scope == scope, "review scope mismatch");
+        if let Some(reserved) = &review.batch {
+            ensure!(reserved == &hash, "review batch mismatch");
+        } else {
+            ensure!(
+                review.status != Status::Complete,
+                "missing review reservation"
+            );
+            review.batch = Some(hash);
+        }
+        Ok(())
+    })
+}
+
+/// Pin the negotiated payload for this idempotency key, including retries
+/// after a restart or a change in server capabilities. Store no hint IDs.
+pub fn bind_hints(home: &Path, review_id: Uuid, batch: &[u8], supported: bool) -> Result<bool> {
+    let hash = digest(&[batch]);
+    edit(home, |reviews, _| {
+        let review = current(reviews, review_id)?;
+        ensure!(
+            review.batch.as_ref() == Some(&hash),
+            "review batch mismatch"
+        );
+        Ok(*review.send_hints.get_or_insert(supported))
+    })
+}
+
+/// Record success only for the exact current nonce and reserved batch.
+pub fn complete(home: &Path, review_id: Uuid, batch: &[u8]) -> Result<()> {
+    let hash = digest(&[batch]);
+    edit(home, |reviews, _| {
+        let review = current(reviews, review_id)?;
+        ensure!(
+            review.batch.as_ref() == Some(&hash),
+            "review batch mismatch"
+        );
+        review.status = Status::Complete;
+        Ok(())
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reminder(pub Uuid);
+
+impl Reminder {
+    /// Stop waits for a status response after consuming its reminder.
+    /// Ignore that response if a new turn or a save has intervened.
+    pub fn is_current(&self, home: &Path, cwd: &Path) -> Result<bool> {
+        if !enabled(home)? {
+            return Ok(false);
+        }
+        let scope = scope(cwd)?;
+        update(home, |reviews, _| {
+            Ok(reviews
+                .iter()
+                .any(|r| r.id == self.0 && r.scope == scope && r.status == Status::Reminded))
+        })
+    }
+}
+
+pub fn request_review(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<Option<Uuid>> {
+    Ok(take_reminder(home, provider, session_id, turn_id, None)?.map(|r| r.0))
+}
+
+/// Atomically consume this turn's only reminder.
+pub fn request_reminder(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+    cwd: &Path,
+) -> Result<Option<Reminder>> {
+    take_reminder(home, provider, session_id, turn_id, Some(scope(cwd)?))
+}
+
+fn take_reminder(
+    home: &Path,
+    provider: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+    scope: Option<String>,
+) -> Result<Option<Reminder>> {
+    let (session, turn) = identity(provider, session_id, turn_id)?;
+    let mode = mode(home)?;
+    ensure!(mode != AutomationMode::Off, "automatic capture disabled");
+    update(home, |reviews, _| {
+        Ok(reviews
+            .iter_mut()
+            .find(|r| r.session == session && r.turn == turn && r.status == Status::Pending)
+            .filter(|r| scope.as_ref().is_none_or(|expected| expected == &r.scope))
+            .map(|r| {
+                r.status = Status::Reminded;
+                Reminder(r.id)
+            }))
+    })
+}
+
+#[cfg(test)]
+mod tests;
