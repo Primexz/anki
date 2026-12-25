@@ -4,24 +4,39 @@ export type Point = { id: string; x: number; y: number; degree: number }
 export type Group = Project & { points: Point[] }
 export type Snapshot = { network: Network; projects: Project[] }
 
-type Relax = (points: Point[], links: { source: string; target: string }[]) => void
+export type Relax = (points: Point[], links: { source: string; target: string }[]) => void
 
-// Keep the topology in unit circles, independent of the viewport and camera.
 export function layout({ network, projects }: Snapshot, relax?: Relax): Group[] {
-  const members = new Map<string, string[]>([['', []]])
+  const members = new Map<string, Network>()
   const names = new Map(projects.map(({ id, name }) => [id, name]))
-  for (const id of names.keys()) members.set(id, [])
-  const neighbors = new Map<string, string[]>()
-  const scope = new Map<string, string>()
+  const scope = new Map<string, Network>()
+  members.set('', { nodes: [], edges: [] })
+  for (const id of names.keys()) members.set(id, { nodes: [], edges: [] })
   for (const node of network.nodes) {
     const id = node.project_id ?? ''
-    if (!members.has(id)) members.set(id, [])
-    members.get(id)!.push(node.id)
-    scope.set(node.id, id)
-    neighbors.set(node.id, [])
+    if (!members.has(id)) members.set(id, { nodes: [], edges: [] })
+    const group = members.get(id)!
+    group.nodes.push(node)
+    scope.set(node.id, group)
   }
+  for (const edge of network.edges) {
+    const group = scope.get(edge.source)
+    if (group && group === scope.get(edge.target)) group.edges.push(edge)
+  }
+
+  return Array.from(members, ([id, group]) => ({
+    id,
+    name: id ? (names.get(id) ?? id) : 'Shared',
+    points: layoutPoints(group, relax),
+  })).sort((a, b) => b.points.length - a.points.length || a.id.localeCompare(b.id))
+}
+
+// Keep the topology in a unit circle, independent of the viewport and camera.
+export function layoutPoints(network: Network, relax?: Relax): Point[] {
+  const neighbors = new Map<string, string[]>()
+  for (const node of network.nodes) neighbors.set(node.id, [])
   for (const { source, target } of network.edges) {
-    if (source === target || !scope.has(source) || scope.get(source) !== scope.get(target)) continue
+    if (source === target || !neighbors.has(source) || !neighbors.has(target)) continue
     neighbors.get(source)!.push(target)
     neighbors.get(target)!.push(source)
   }
@@ -29,59 +44,57 @@ export function layout({ network, projects }: Snapshot, relax?: Relax): Group[] 
     return neighbors.get(b)!.length - neighbors.get(a)!.length || a.localeCompare(b)
   }
 
-  return Array.from(members, ([id, ids]) => {
-    // Visit each component breadth first, starting at its busiest node. Track
-    // visited IDs only for positioning. Rendering uses the original edge list.
-    const visited = new Set<string>()
-    const points: Point[] = []
-    const links = []
-    for (const root of ids.sort(byDegree)) {
-      if (visited.has(root)) continue
-      visited.add(root)
-      const queue = [root]
-      for (const source of queue) {
-        const adjacent = neighbors.get(source)!
-        for (const target of adjacent.sort(byDegree)) {
-          if (relax && source < target) links.push({ source, target })
-          if (visited.has(target)) continue
-          visited.add(target)
-          queue.push(target)
-        }
-        // A compact spiral keeps consecutive siblings close even for graphs
-        // too large to simulate. Its pitch gives each node roughly equal area.
-        const radius = Math.sqrt(points.length) * 0.58
-        const angle = radius * Math.PI * 2
-        points.push({
-          id: source,
-          x: radius * Math.cos(angle),
-          y: radius * Math.sin(angle),
-          degree: adjacent.length,
-        })
+  // Visit each component breadth first, starting at its busiest node. Track
+  // visited IDs only for positioning. Rendering uses the original edge list.
+  const visited = new Set<string>()
+  const points: Point[] = []
+  const links = []
+  for (const root of Array.from(neighbors.keys()).sort(byDegree)) {
+    if (visited.has(root)) continue
+    visited.add(root)
+    const queue = [root]
+    for (const source of queue) {
+      const adjacent = neighbors.get(source)!
+      for (const target of adjacent.sort(byDegree)) {
+        if (relax && source < target) links.push({ source, target })
+        if (visited.has(target)) continue
+        visited.add(target)
+        queue.push(target)
       }
+      // A compact spiral keeps consecutive siblings close even for graphs
+      // too large to simulate. Its pitch gives each node roughly equal area.
+      const radius = Math.sqrt(points.length) * 0.58
+      const angle = radius * Math.PI * 2
+      points.push({
+        id: source,
+        x: radius * Math.cos(angle),
+        y: radius * Math.sin(angle),
+        degree: adjacent.length,
+      })
     }
-    if (links.length) relax?.(points, links)
-    let left = Infinity,
-      right = -Infinity,
-      top = Infinity,
-      bottom = -Infinity
-    for (const p of points) {
-      left = Math.min(left, p.x)
-      right = Math.max(right, p.x)
-      top = Math.min(top, p.y)
-      bottom = Math.max(bottom, p.y)
-    }
-    let extent = 0.85
-    for (const p of points) {
-      p.x -= (left + right) / 2
-      p.y -= (top + bottom) / 2
-      extent = Math.max(extent, Math.hypot(p.x, p.y))
-    }
-    for (const p of points) {
-      p.x /= extent
-      p.y /= extent
-    }
-    return { id, name: id ? (names.get(id) ?? id) : 'Shared', points }
-  }).sort((a, b) => b.points.length - a.points.length || a.id.localeCompare(b.id))
+  }
+  if (links.length) relax?.(points, links)
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity
+  for (const p of points) {
+    left = Math.min(left, p.x)
+    right = Math.max(right, p.x)
+    top = Math.min(top, p.y)
+    bottom = Math.max(bottom, p.y)
+  }
+  let extent = 0.85
+  for (const p of points) {
+    p.x -= (left + right) / 2
+    p.y -= (top + bottom) / 2
+    extent = Math.max(extent, Math.hypot(p.x, p.y))
+  }
+  for (const p of points) {
+    p.x /= extent
+    p.y /= extent
+  }
+  return points
 }
 
 // Compare row counts in landscape coordinates, then transpose for portrait.

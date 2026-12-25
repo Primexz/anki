@@ -454,7 +454,9 @@ test('graph and browse show saved references and only copy a safe local check', 
       await expect(inspector.getByText(value, { exact: true })).toBeVisible()
     await expect(inspector.getByRole('link')).toHaveCount(0)
     await copy.click()
-    await expect(inspector.getByRole('status')).toHaveText('Command copied.')
+    await expect(inspector.locator('.verify-command').getByRole('status')).toHaveText(
+      'Command copied.',
+    )
     expect(writes).toEqual([command])
     await inspector.getByRole('button', { name: 'Close memory' }).click()
     await sidebar(page, 'Memories').click()
@@ -1683,6 +1685,130 @@ test('automatic activity keeps owner reversals and purges effective when filtere
     await expect(page.getByText('Undid merge')).toBeVisible()
   } finally {
     server.close()
+  }
+})
+
+async function openCatalogGraph(page: Page, url: string) {
+  const project = { id: 'catalog', name: 'Catalog' }
+  const nodes = Array.from({ length: 40 }, (_, i) => ({
+    id: 'item-' + i,
+    title: 'Catalog entry ' + i,
+    kind: kinds[i % kinds.length],
+    project_id: i === 0 ? null : project.id,
+  }))
+  const edges = nodes.slice(1).map(({ id }, i) => ({
+    source: nodes[Math.floor(i / 3)].id,
+    target: id,
+    relation: 'related_to',
+  }))
+  await page.route('**/api/1.0/**', (route) => {
+    const { pathname } = new URL(route.request().url())
+    const json = (data: unknown) => route.fulfill({ json: data })
+    if (pathname.endsWith('/projects')) return json({ projects: [project] })
+    if (pathname.endsWith('/graph')) return json({ nodes, edges })
+    const memory = nodes.find((n) => pathname.endsWith('/memories/' + n.id))
+    if (!memory) return route.abort()
+    return json({
+      ...memory,
+      content: 'Catalog description',
+      status: 'active',
+      importance: 'normal',
+      tags: [],
+      references: [],
+      revision: 1,
+      updated_at: '2026-01-01',
+    })
+  })
+  await page.goto(url + '/graph?project=catalog')
+  return { nodes, edges }
+}
+
+test('project graph limits labels at fit and reveals more detail when zoomed', async ({ page }) => {
+  const server = await frontend('http://127.0.0.1:1')
+  const canvas = page.locator('canvas.sigma-labels')
+  const labels = () => canvas.evaluate((el) => Number(el.dataset.renderedLabels))
+  try {
+    const { nodes, edges } = await openCatalogGraph(page, server.url)
+    await expectGraphFrame(page, nodes.length, edges.length)
+    const fitted = await labels()
+    expect(fitted).toBeGreaterThan(0)
+    expect(fitted).toBeLessThan(nodes.length / 2)
+
+    await page.getByTitle('Zoom in').click()
+    await expect.poll(labels).toBeGreaterThan(fitted)
+    await page.getByTitle('Fit graph').click()
+    await expectGraphFrame(page, nodes.length, edges.length)
+    await expect.poll(labels).toBe(fitted)
+
+    const toggle = page.getByRole('button', { name: 'Toggle labels' })
+    await toggle.click()
+    await expect.poll(labels).toBe(0)
+    await toggle.click()
+    await expect.poll(labels).toBe(fitted)
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expectGraphFrame(page, nodes.length, edges.length)
+    const narrow = await labels()
+    expect(narrow).toBeGreaterThan(0)
+    expect(narrow).toBeLessThan(fitted)
+  } finally {
+    server.close()
+  }
+})
+
+test('project graph without WebGL keeps links short and nodes selectable after zoom and scroll', async ({
+  playwright,
+}) => {
+  const browser = await playwright.chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ['--disable-webgl'],
+  })
+  const server = await frontend('http://127.0.0.1:1')
+  try {
+    const page = await browser.newPage()
+    const { nodes, edges } = await openCatalogGraph(page, server.url)
+    const graph = page.locator('.graph-host:has(svg)')
+    const circles = graph.locator('circle')
+    const links = graph.locator('line')
+    const labels = graph.locator('text')
+    await expect(circles).toHaveCount(nodes.length)
+    await expect(links).toHaveCount(edges.length)
+    await expect(labels.first()).toBeVisible()
+
+    // Compare link lengths to the graph footprint, independent of screen size.
+    const relativeLength = await graph.locator('svg > g').evaluate((geometry: SVGGElement) => {
+      const lines = Array.from(geometry.querySelectorAll('line'))
+      const mean = lines.reduce((sum, line) => sum + line.getTotalLength(), 0) / lines.length
+      const { width, height } = geometry.getBBox()
+      return mean / Math.hypot(width, height)
+    })
+    expect(relativeLength).toBeLessThan(0.2)
+
+    const inspector = page.locator('.inspector')
+    const title = (await labels.first().textContent())!
+    await labels.first().click()
+    await expect(inspector.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await inspector.getByRole('button', { name: 'Close memory' }).click()
+
+    for (let i = 0; i < 6; i++) await page.getByTitle('Zoom in').click()
+    // The tree root is shared and all its children belong to the project.
+    const root = circles.first()
+    await root.scrollIntoViewIfNeeded()
+    expect(await graph.evaluate((el) => el.scrollLeft + el.scrollTop)).toBeGreaterThan(0)
+    await expect(labels.first()).toBeInViewport()
+    await expect(labels.last()).toBeInViewport()
+    await page.getByTitle('Toggle labels').click()
+    await expect(labels).toHaveCount(0)
+    await root.hover()
+    await expect(labels).toHaveText([nodes[0].title])
+    await expect(labels).toBeInViewport()
+    await root.click()
+    await expect(
+      inspector.getByRole('heading', { name: nodes[0].title, exact: true }),
+    ).toBeVisible()
+  } finally {
+    server.close()
+    await browser.close()
   }
 })
 

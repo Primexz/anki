@@ -5,6 +5,7 @@ import { Maximize, Minus, Plus, RefreshCw, Type, X } from 'lucide-react'
 import { kinds, type Network, type Kind, type Project } from './api'
 import { KindLabel, Loading } from './ui'
 import { Overview } from './Overview'
+import { labelGrid } from './overviewLayout'
 import './graph.css'
 
 type Props = { network: Network; select: (id: string) => void; active: string; light: boolean }
@@ -77,11 +78,10 @@ function fit(graph: MultiDirectedGraph, el: HTMLElement) {
   const wx = swap ? dy : dx,
     wy = swap ? dx : dy
   const padding = small ? 30 : 70
-  const maxX = (width - padding * 2) / span,
-    maxY = (height - (small ? 72 : 100)) / span
-  const scale = Math.min(maxX / Math.max(0.5, wx), maxY / Math.max(0.5, wy))
-  const scaleX = Math.min(maxX / Math.max(0.5, wx), scale * 1.35)
-  const scaleY = Math.min(maxY / Math.max(0.5, wy), scale * 1.35)
+  const maxX = Math.max(1, width - padding * 2) / span / Math.max(0.5, wx)
+  const maxY = Math.max(1, height - (small ? 72 : 88)) / span / Math.max(0.5, wy)
+  const scaleX = Math.min(maxX, maxY * 1.3)
+  const scaleY = Math.min(maxY, maxX * 1.3)
   graph.updateEachNodeAttributes((_, n) => {
     const { baseX = n.x, baseY = n.y, baseSize = n.size } = n
     return {
@@ -95,8 +95,99 @@ function fit(graph: MultiDirectedGraph, el: HTMLElement) {
     }
   })
 }
+type ScreenPoint = { x: number; y: number; r: number }
+type Label = { key: string; text: string; x: number; y: number; strong: boolean; forced?: boolean }
+function labelFont(strong: boolean) {
+  return strong ? '600 13px "Inter Variable", sans-serif' : '500 12px "Inter Variable", sans-serif'
+}
+
+// Both renderers supply visible points in priority order, in screen coordinates.
+function placeLabels(
+  graph: MultiDirectedGraph,
+  points: Map<string, ScreenPoint>,
+  ctx: CanvasRenderingContext2D | null,
+  { width, height, zoom }: { width: number; height: number; zoom: number },
+  { active, labels }: Pick<CanvasProps, 'active' | 'labels'>,
+  hover: string,
+) {
+  const placed: Label[] = []
+  if ((!labels && !active && !hover) || !width || !height) return placed
+  const reserve = labelGrid(width, height)
+  for (const { x, y, r } of points.values()) reserve(x - r, y - r, x + r, y + r, true)
+
+  // Limit both the number of captions and how close they can cluster. Zooming
+  // in relaxes both constraints while keeping text and node collisions off limits.
+  const span = Math.min(width, height)
+  const budget = Math.min(
+    100,
+    Math.ceil(Math.min(2 * Math.sqrt(graph.order), span / 64) * zoom ** 1.5),
+  )
+  const spacing = Math.min(120, span * 0.21) / Math.max(1, zoom)
+  const normalLimit = width < 600 ? 17 : 23
+  function place(key: string, focused: boolean, expand = focused && width >= 600) {
+    const point = points.get(key)
+    if (!point) return
+    const { x, y, r } = point
+    const strong = focused || graph.degree(key) >= 4
+    if (ctx) ctx.font = labelFont(strong)
+    const title: string = graph.getNodeAttribute(key, 'label')
+    const maxLength = expand ? 48 : focused ? 27 : normalLimit
+    const limit = Math.max(1, Math.min(maxLength, Math.floor((width - 10) / 13)))
+    const text = title.length > limit ? title.slice(0, limit - 1) + '…' : title
+    const half = (ctx?.measureText(text).width ?? text.length * 8) / 2 + 5
+    const baselines = [y + r + 19, y - r - 11].filter((cy) => cy >= 14 && cy + 7 <= height)
+    const center = Math.max(half, Math.min(width - half, x))
+    for (const shift of strong ? [0, -28, 28] : [0]) {
+      const cx = center + shift
+      if (cx < half || cx > width - half) continue
+      for (const cy of baselines) {
+        if (!focused && placed.some((p) => Math.hypot((p.x - cx) * 0.7, p.y - cy) < spacing))
+          continue
+        if (!reserve(cx - half, cy - 13, cx + half, cy + 7)) continue
+        placed.push({ key, text, x: cx, y: cy, strong })
+        return
+      }
+    }
+    if (!focused) return
+    // Only expand a focused title when its full footprint is clear.
+    if (expand && title.length > 27) {
+      place(key, true, false)
+      return
+    }
+    // On dense graphs a focused title can cover a node, but never the other focused title.
+    const first = placed[0]
+    const cy =
+      baselines.find((b) => !first || Math.abs(first.y - b) >= 22) ??
+      (first ? first.y + (first.y < height / 2 ? 22 : -22) : height / 2)
+    reserve(center - half, cy - 13, center + half, cy + 7, true)
+    placed.push({ key, text, x: center, y: cy, strong, forced: true })
+  }
+  place(hover, true)
+  if (active !== hover) place(active, true)
+  let attempts = 0
+  for (const [key, { r }] of points) {
+    if (!labels || placed.length >= budget || attempts >= 300) break
+    if (key === active || key === hover || r < 4) continue
+    attempts++
+    place(key, false)
+  }
+  return placed
+}
+
 function Canvas({ network, select, active, light, labels, camera }: CanvasProps) {
   const graph = useLayout(network, light)
+  // Node size already incorporates degree and pinned importance. Rank once per layout.
+  const ranked = useMemo(
+    () =>
+      graph
+        ?.nodes()
+        .sort(
+          (a, b) =>
+            graph.getNodeAttribute(b, 'size') - graph.getNodeAttribute(a, 'size') ||
+            graph.degree(b) - graph.degree(a),
+        ) ?? [],
+    [graph],
+  )
   const host = useRef<HTMLDivElement>(null)
   const renderer = useRef<Sigma | null>(null)
   const [fallback, setFallback] = useState(false)
@@ -171,69 +262,38 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
         sigma.on('afterRender', () => {
           const { width, height } = sigma.getDimensions()
           ctx.clearRect(0, 0, width, height)
-          const id = hover || control.current.active
-          const rects: number[][] = []
-          const sorted = graph
-            .nodes()
-            .map((key) => {
-              const { x, y, size, color, label } = sigma.getNodeDisplayData(key)!
-              return {
-                key,
-                ...sigma.framedGraphToViewport({ x, y }),
-                r: sigma.scaleSize(size),
-                color,
-                label: label || '',
-              }
-            })
-            .filter((p) => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height)
-            .sort((a, b) => Number(b.key === id) - Number(a.key === id) || b.r - a.r)
-          for (const { key, x, y, r, color } of sorted) {
+          const points = new Map<string, ScreenPoint>()
+          for (const key of ranked) {
+            const node = sigma.getNodeDisplayData(key)!
+            const { x, y } = sigma.framedGraphToViewport(node)
+            const r = sigma.scaleSize(node.size)
+            if (x + r < 0 || x - r > width || y + r < 0 || y - r > height) continue
+            points.set(key, { x, y, r })
             const active = control.current.active === key
             if (active || hover === key) {
               ctx.beginPath()
               ctx.arc(x, y, r + 4, 0, Math.PI * 2)
-              ctx.strokeStyle = active ? foreground : color
+              ctx.strokeStyle = active ? foreground : node.color
               ctx.lineWidth = active ? 2 : 1.5
               ctx.stroke()
             }
-            rects.push([x - r, y - r, x + r, y + r])
           }
-
+          const view = { width, height, zoom: 1 / sigma.getCamera().ratio }
+          const captions = placeLabels(graph, points, ctx, view, control.current, hover)
           ctx.textAlign = 'center'
           ctx.lineJoin = 'round'
-          // Leave room for full-width glyphs in narrow viewports.
-          const limit = Math.max(1, Math.min(27, Math.floor((width - 8) / 13)))
-          for (const { key, x, y, r, label } of sorted) {
-            if (key !== id && (!control.current.labels || r < 4)) continue
-            const hub = graph.degree(key) >= 4
-            ctx.font =
-              hub || key === id
-                ? '600 13px "Inter Variable", sans-serif'
-                : '500 12px "Inter Variable", sans-serif'
-            const text = label.length > limit ? label.slice(0, limit - 1) + '…' : label
-            const half = ctx.measureText(text).width / 2
-            const cx = Math.max(half + 4, Math.min(width - half - 4, x))
-            const possible = [y + r + 18, y - r - 10].filter((c) => c >= 13 && c <= height - 6)
-            const free = possible.find(
-              (c) =>
-                !rects.some(
-                  ([l, t, r, b]) =>
-                    l < cx + half + 4 && r > cx - half - 4 && t < c + 6 && b > c - 12,
-                ),
-            )
-            if (free === undefined && key !== id) continue
-            const cy = free ?? possible[0] ?? y + r + 18
-            const box = [cx - half - 4, cy - 12, cx + half + 4, cy + 6]
-            rects.push(box)
-            ctx.strokeStyle = background
-            ctx.lineWidth = 4
-            ctx.strokeText(text, cx, cy)
-            ctx.fillStyle = hub || key === id ? foreground : textColor
-            ctx.fillText(text, cx, cy)
+          ctx.strokeStyle = background
+          ctx.lineWidth = 4
+          for (const { x, y, text, strong } of captions) {
+            ctx.font = labelFont(strong)
+            ctx.strokeText(text, x, y)
+            ctx.fillStyle = strong ? foreground : textColor
+            ctx.fillText(text, x, y)
           }
           // Record the completed frame on its canvas, which goes away with the renderer.
-          ctx.canvas.dataset.visibleNodes = String(sorted.length)
+          ctx.canvas.dataset.visibleNodes = String(points.size)
           ctx.canvas.dataset.renderedEdges = String(graph.size)
+          ctx.canvas.dataset.renderedLabels = String(captions.length)
         })
         resize()
       })
@@ -247,7 +307,7 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
       renderer.current = null
       el.replaceChildren()
     }
-  }, [graph, fallback])
+  }, [graph, fallback, ranked])
   useImperativeHandle(
     camera,
     () => ({
@@ -267,45 +327,147 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
     <>
       {!graph && <Loading />}
       <div className="graph-host" ref={host} aria-label="Memory network" />
-      {fallback && graph && (
-        <div className="graph-host overflow-auto">
-          <svg width={zoom * 100 + '%'} height={zoom * 100 + '%'} viewBox="-640 -640 1280 1280">
-            {graph.mapEdges((id, _, _s, _t, a, b) => (
-              <line
-                key={id}
-                x1={a.x * 1000}
-                y1={-a.y * 1000}
-                x2={b.x * 1000}
-                y2={-b.y * 1000}
-                stroke="var(--muted)"
-                strokeOpacity=".6"
-                strokeWidth="2"
-              />
-            ))}
-            {graph.mapNodes((id, n) => (
-              <g
-                key={id}
-                transform={'translate(' + n.x * 1000 + ',' + -n.y * 1000 + ')'}
-                onClick={() => select(id)}
-                className="cursor-pointer"
-              >
-                <circle
-                  r={n.size * 2}
-                  fill={n.color}
-                  stroke={id === active ? 'currentColor' : 'none'}
-                  strokeWidth="4"
-                />
-                {labels && (
-                  <text textAnchor="middle" fill="currentColor" fontSize="22" y={n.size * 2 + 30}>
-                    {n.label.slice(0, 24)}
-                  </text>
-                )}
-              </g>
-            ))}
-          </svg>
-        </div>
-      )}
+      {fallback && graph && <SvgGraph {...{ graph, ranked, zoom, labels, active, select }} />}
     </>
+  )
+}
+function SvgGraph(
+  props: Pick<CanvasProps, 'labels' | 'active' | 'select'> & {
+    graph: MultiDirectedGraph
+    ranked: string[]
+    zoom: number
+  },
+) {
+  const { graph, ranked, zoom, active, select } = props
+  const host = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState('')
+  const [scroll, setScroll] = useState({ x: 0, y: 0 })
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const ctx = useMemo(() => document.createElement('canvas').getContext('2d'), [])
+  useEffect(() => {
+    const el = host.current!
+    const observer = new ResizeObserver(() => {
+      fit(graph, el)
+      setSize({ width: el.clientWidth, height: el.clientHeight })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [graph])
+  const width = size.width * Math.max(zoom, 1),
+    height = size.height * Math.max(zoom, 1)
+  const points = useMemo(() => {
+    const span = Math.min(size.width, size.height) * zoom
+    const points = new Map<string, ScreenPoint>()
+    for (const key of ranked) {
+      const { x, y, size } = graph.getNodeAttributes(key)
+      points.set(key, {
+        x: width / 2 + x * span,
+        y: height / 2 - y * span,
+        r: size * Math.sqrt(zoom),
+      })
+    }
+    return points
+  }, [graph, ranked, size, width, height, zoom])
+  // Keep the full SVG geometry stable while the viewport and focus change.
+  const geometry = useMemo(
+    () => (
+      <g>
+        {graph.mapEdges((id, _, source, target) => {
+          const a = points.get(source)!,
+            b = points.get(target)!
+          return (
+            <line
+              key={id}
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke="var(--muted)"
+              strokeOpacity=".6"
+              strokeWidth="1.15"
+            />
+          )
+        })}
+        {graph.mapNodes((id, n) => {
+          const { x, y, r } = points.get(id)!
+          return (
+            <circle
+              key={id}
+              cx={x}
+              cy={y}
+              r={r}
+              fill={n.color}
+              onClick={() => select(id)}
+              onPointerEnter={() => setHover(id)}
+              onPointerLeave={() => setHover('')}
+              className="cursor-pointer"
+            />
+          )
+        })}
+      </g>
+    ),
+    [graph, points, select],
+  )
+  const left = Math.max(0, Math.min(scroll.x, width - size.width))
+  const top = Math.max(0, Math.min(scroll.y, height - size.height))
+  const visible = useMemo(() => {
+    const result = new Map<string, ScreenPoint>()
+    for (const [key, p] of points) {
+      const x = p.x - left,
+        y = p.y - top,
+        r = p.r
+      if (x + r < 0 || x - r > size.width || y + r < 0 || y - r > size.height) continue
+      result.set(key, { x, y, r })
+    }
+    return result
+  }, [points, left, top, size])
+  const captions = placeLabels(graph, visible, ctx, { ...size, zoom }, props, hover)
+  return (
+    <div
+      ref={host}
+      className="graph-host overflow-auto"
+      onScroll={({ currentTarget }) =>
+        setScroll({ x: currentTarget.scrollLeft, y: currentTarget.scrollTop })
+      }
+    >
+      <svg width={width} height={height}>
+        {geometry}
+        {(active === hover ? [active] : [active, hover]).map((id) => {
+          const point = points.get(id)
+          if (!point) return null
+          return (
+            <circle
+              key={id}
+              cx={point.x}
+              cy={point.y}
+              r={point.r}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              pointerEvents="none"
+            />
+          )
+        })}
+        {captions.map(({ key, x, y, text, strong, forced }) => (
+          <text
+            key={key}
+            x={x + left}
+            y={y + top}
+            textAnchor="middle"
+            fill="currentColor"
+            stroke="var(--bg)"
+            strokeWidth="4"
+            paintOrder="stroke"
+            style={{ font: labelFont(strong) }}
+            pointerEvents={forced ? 'none' : 'auto'}
+            className={forced ? undefined : 'cursor-pointer'}
+            onClick={forced ? undefined : () => select(key)}
+          >
+            {text}
+          </text>
+        ))}
+      </svg>
+    </div>
   )
 }
 // Keep keyboard selection available without mounting thousands of hidden buttons.
