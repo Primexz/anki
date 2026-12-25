@@ -176,7 +176,7 @@ dependencies = [
  "rand_pcg 0.3.1",
  "serde",
  "serde_json",
- "space",
+ "space 0.19.0",
  "sqlx",
  "tempfile",
  "tokio",
@@ -1254,7 +1254,7 @@ dependencies = [
  "num-traits",
  "rand_core 0.6.4",
  "smallvec",
- "space",
+ "space 0.17.0",
 ]
 
 [[package]]
@@ -2002,6 +2002,15 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "pgat"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4869dd82b796b9550e24016b4695f63fc5ecf903cae9078e109831532120e48"
+dependencies = [
+ "doc-comment",
+]
 
 [[package]]
 name = "pin-project-lite"
@@ -2802,6 +2811,17 @@ checksum = "c5ab9701ae895386d13db622abf411989deff7109b13b46b6173bb4ce5c1d123"
 dependencies = [
  "doc-comment",
  "num-traits",
+]
+
+[[package]]
+name = "space"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7324caaf44e7e7bf7465364048c12a50b169b0e4f86821ea37277dc98eb3c4fe"
+dependencies = [
+ "doc-comment",
+ "num-traits",
+ "pgat",
 ]
 
 [[package]]
