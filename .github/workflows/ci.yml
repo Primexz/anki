@@ -81,7 +81,9 @@ jobs:
           node-version: '24'
       - run: npm --prefix web audit
       - run: cargo install cargo-audit --locked
-      - run: cargo audit --deny warnings
+      # fastembed pulls in unmaintained fxhash via tokenizers, tk-encode and ptr_hash.
+      # Remove this exception when that dependency chain drops fxhash.
+      - run: cargo audit --deny warnings --ignore RUSTSEC-2025-0057
 
   container:
     runs-on: ubuntu-24.04

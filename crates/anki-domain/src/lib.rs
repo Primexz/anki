@@ -6,7 +6,7 @@ pub use capture::{
     check_review_text, validate_capture, validate_capture_metadata, validate_capture_project_name,
 };
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::RegexSet;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,11 @@ pub fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", Uuid::now_v7())
 }
 pub fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+    format_timestamp(Timestamp::now())
+}
+
+fn format_timestamp(timestamp: Timestamp) -> String {
+    format!("{timestamp:.6}")
 }
 
 macro_rules! vocabulary {
@@ -245,6 +249,19 @@ fn sections(content: &str) -> Result<Vec<Section>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamps_use_fixed_width_utc_microseconds() {
+        assert_eq!(
+            format_timestamp(Timestamp::UNIX_EPOCH),
+            "1970-01-01T00:00:00.000000Z"
+        );
+        assert_eq!(
+            format_timestamp("2026-01-02T03:04:05.123456789+01:00".parse().unwrap()),
+            "2026-01-02T02:04:05.123456Z"
+        );
+    }
+
     #[test]
     fn section_reads_keep_nested_markdown_and_stop_at_the_first_peer() {
         let body = "## **Run** `CLI`\n前文\n```\n# Hidden\n```\n### Next\nBody\n";

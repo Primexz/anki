@@ -11,6 +11,7 @@ crates/*/*
 !crates/*/build.rs
 !crates/*/src/
 !crates/*/src/**
+!crates/anki-hooks/tests/provider.rs
 !migrations/
 migrations/*
 !migrations/*.sql
