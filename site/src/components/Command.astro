@@ -1,0 +1,97 @@
+---
+import Icon from './Icon.astro'
+
+interface Props {
+  label: string
+  inline?: boolean
+}
+
+const { label, inline } = Astro.props
+---
+<div class:list={['command', { inline }]}>
+  {inline && <span class="prompt" aria-hidden="true">$</span>}
+  <code><slot /></code>
+  <button type="button" aria-label={label}>
+    <Icon name="copy" size={17} />
+    <span role="status"></span>
+  </button>
+</div>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.command button')) {
+    const code = button.previousElementSibling as HTMLElement
+    const status = button.querySelector('span')!
+    let timer: number
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.innerText.trim())
+        status.textContent = 'Copied!'
+      } catch {
+        window.getSelection()?.selectAllChildren(code)
+        status.textContent = 'Select and copy'
+      }
+      clearTimeout(timer)
+      timer = window.setTimeout(() => { status.textContent = '' }, 2000)
+    })
+  }
+</script>
+
+<style>
+  .command {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 12px 14px 18px;
+    color: #e1e7f2;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: #0e121a;
+  }
+  .inline {
+    align-items: center;
+    gap: 10px;
+    min-height: 50px;
+    padding: 0 5px 0 16px;
+    background: #10141c;
+  }
+  .prompt { color: var(--mint); font-family: var(--mono); }
+  code {
+    flex: 1;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: 14px/1.85 var(--mono);
+  }
+  button {
+    display: grid;
+    place-items: center;
+    position: relative;
+    margin: -5px 0;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  button:hover { color: var(--mint); background: #ffffff0b; }
+  [role="status"]:not(:empty) {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    right: -4px;
+    padding: 5px 9px;
+    color: var(--mint);
+    font-size: 13px;
+    font-weight: 500;
+    background: #172028;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  @media (max-width: 500px) {
+    code { font-size: 13px; }
+    .command { gap: 7px; padding-inline: 12px 5px; }
+  }
+  @media (max-width: 360px) {
+    .inline code { font-size: 11.5px; letter-spacing: -.025em; }
+  }
+</style>

@@ -13,6 +13,8 @@ Install Just with `brew install just` or `cargo install just --locked`. From the
 
 Local embedding support is enabled at compile time. The build may download ONNX Runtime. For offline Rust builds, cache dependencies and set `ORT_LIB_PATH` to a compatible library directory. Model installation is separate.
 
+Run `just site` to preview the [Astro homepage](http://127.0.0.1:4321/anki/). Changes to `site/` on `master` publish to GitHub Pages.
+
 ## Run tests
 
 Use Git and Python 3.10+. Run these checks from the repository root.

@@ -1,0 +1,111 @@
+---
+import Command from '../components/Command.astro'
+import Icon from '../components/Icon.astro'
+import MemoryMap from '../components/MemoryMap.astro'
+import Quickstart from '../components/Quickstart.astro'
+import '../styles/site.css'
+
+const repo = 'https://github.com/Primexz/anki'
+const guide = `${repo}/blob/master/docs/guide.md`
+const logo = `${import.meta.env.BASE_URL}anki.svg`
+const title = 'Anki — Persistent memory for coding agents'
+const description = 'Anki is a self-hosted memory server for Codex, Claude Code, and other MCP clients. Recall project decisions, verified fixes, and preferences across sessions.'
+const steps = [
+  {
+    icon: 'capture',
+    name: 'Capture',
+    text: 'Agents save decisions and verified fixes as short project notes through MCP. Your personal preferences carry across projects.',
+  },
+  {
+    icon: 'search',
+    name: 'Recall',
+    text: 'Hooks bring the most relevant snippets into each session. Search by keyword or code identifier, or enable local embeddings to match by meaning.',
+  },
+  {
+    icon: 'review',
+    name: 'Review',
+    text: 'Explore linked memories in the web UI. Edit a note, merge duplicates, or archive advice that no longer applies.',
+  },
+]
+---
+<!doctype html>
+<html lang="en" id="top">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#090c11" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href={logo} />
+    <link rel="canonical" href={Astro.url} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={Astro.url} />
+    <meta property="og:image" content={new URL('memory.webp', Astro.url)} />
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Main">
+        <a class="brand" href="#top"><img src={logo} alt="" width="34" height="34" />Anki</a>
+        <div class="links">
+          <a href="#how-it-works">How it works</a>
+          <a href="#quickstart">Quickstart</a>
+          <a href={guide}>Docs <Icon name="external" size={14} /></a>
+        </div>
+        <a class="github" href={repo}><Icon name="github" size={19} /> GitHub</a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="headline">
+        <div class="wrap hero-inner">
+          <div class="intro">
+            <a class="eyebrow" href={`${repo}/blob/master/LICENSE`}>Open source <span>·</span> Self-hosted</a>
+            <h1 id="headline">Persistent memory<br />for <em>coding agents.</em></h1>
+            <p>
+              Anki stores decisions, fixes, and preferences on your machine.
+              Agents recall just the context they need in each new session.
+            </p>
+            <div class="actions">
+              <a class="primary" href="#quickstart">Get started <Icon name="arrow" size={19} /></a>
+              <Command label="Copy Homebrew install command" inline>brew install primexz/tap/anki</Command>
+            </div>
+            <div class="clients">
+              <span>Works with</span>
+              <span><Icon name="openai" size={21} /> Codex</span>
+              <span><Icon name="claude" size={21} /> Claude Code</span>
+              <span><Icon name="mcp" size={21} /> MCP</span>
+            </div>
+          </div>
+          <MemoryMap />
+        </div>
+      </section>
+
+      <section class="how" id="how-it-works" aria-labelledby="how-heading">
+        <div class="wrap">
+          <h2 id="how-heading">How it works</h2>
+          <ol>
+            {steps.map(({ icon, name, text }, i) => (
+              <li>
+                <div class="step-icon"><Icon name={icon} size={24} /></div>
+                <div class="step-number">0{i + 1}</div>
+                <h3>{name}</h3>
+                <p>{text}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      <Quickstart repo={repo} />
+    </main>
+    <footer>
+      <div class="wrap">
+        <a class="brand" href="#top"><img src={logo} alt="" width="24" height="24" /> Anki</a>
+        <a href={`${repo}/blob/master/LICENSE`}>MIT License</a>
+        <a href={guide}>Documentation</a>
+        <a href={repo}>GitHub <Icon name="external" size={14} /></a>
+      </div>
+    </footer>
+  </body>
+</html>

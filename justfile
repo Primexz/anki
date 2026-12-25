@@ -8,3 +8,7 @@ install: _web
 
 _web:
     cd web && npm ci && npm run build
+
+# Preview the static GitHub Pages site.
+site:
+    cd site && npm ci && npm run dev

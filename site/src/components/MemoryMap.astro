@@ -1,0 +1,127 @@
+---
+import Icon from './Icon.astro'
+
+const examples = [
+  {
+    label: 'Decisions', icon: 'decision', color: 'var(--mint)',
+    left: 17, top: 14, x: 193, y: 133, bend: '155 76',
+    note: 'Store timestamps in UTC and convert them to local time in the UI.',
+  },
+  {
+    label: 'Preferences', icon: 'preferences', color: 'var(--blue)',
+    left: 87, top: 32, x: 473, y: 241, bend: '515 173',
+    note: 'Include a working curl example for every new API endpoint.',
+  },
+  {
+    label: 'Verified fixes', icon: 'fix', color: 'var(--violet)',
+    left: 26, top: 80, x: 310, y: 344, bend: '254 432',
+    note: 'Reset the search cursor when switching projects to avoid empty results.',
+  },
+]
+---
+<figure aria-label="Explore example memories">
+  <img src={`${import.meta.env.BASE_URL}memory.webp`} alt="" width="1320" height="1080" fetchpriority="high" />
+  <svg class="connections" viewBox="0 0 660 540" fill="none" aria-hidden="true">
+    {examples.map(({ color, x, y, bend, left, top }) => (
+      <g stroke={color}>
+        <polyline points={`${left * 6.6} ${top * 5.4} ${bend} ${x} ${y}`} />
+        <circle cx={x} cy={y} r="10" stroke-opacity=".65" />
+        <circle cx={x} cy={y} r="4" fill="white" />
+      </g>
+    ))}
+  </svg>
+  {examples.map(({ label, color, icon, left, top, note }) => (
+    <details name="example" style={{ left: `${left}%`, top: `${top}%`, '--color': color }}>
+      <summary><Icon name={icon} size={17} /> {label}</summary>
+      <p>{note}</p>
+    </details>
+  ))}
+</figure>
+
+<script>
+  const examples = document.querySelectorAll<HTMLDetailsElement>('details[name="example"]')
+  document.addEventListener('click', event => {
+    for (const example of examples) {
+      if (!example.contains(event.target as Node)) example.open = false
+    }
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      for (const example of examples) example.open = false
+    }
+  })
+</script>
+
+<style>
+  figure {
+    position: absolute;
+    width: 55%;
+    right: -4.5%;
+    aspect-ratio: 11 / 9;
+    container-type: inline-size;
+  }
+  figure::before {
+    content: '';
+    position: absolute;
+    inset: -25% -35%;
+    background:
+      radial-gradient(circle, #a4d5ff36 .85px, transparent 1px) center / 24px 24px,
+      radial-gradient(ellipse at 42% 42%, #0dbda715, transparent 41%),
+      radial-gradient(ellipse at 65% 62%, #7169f326, transparent 39%);
+    mask-image: radial-gradient(ellipse 52% 59%, black 25%, transparent 93%);
+  }
+  img, .connections { width: 100%; height: auto; position: absolute; inset: 0; }
+  img { mix-blend-mode: screen; pointer-events: none; }
+  .connections { stroke-width: 1.1; }
+  details {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    font-size: clamp(11px, 2.12cqi, 14px);
+    font-weight: 500;
+    letter-spacing: -.01em;
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: .6em;
+    padding: .62em .96em;
+    color: #eef4fa;
+    cursor: pointer;
+    white-space: nowrap;
+    background: #0c151feb;
+    border: 1px solid color-mix(in srgb, var(--color) 36%, #111622);
+    border-radius: .72em;
+    box-shadow: 0 3px 20px #0005, inset 0 0 14px #ffffff04;
+    transition: border-color .2s, background .2s;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary :global(svg) { color: var(--color); width: 1.3em; height: 1.3em; }
+  summary:hover, details[open] summary { border-color: var(--color); background: #141d29; }
+  details[open] { z-index: 1; }
+  details p {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    width: min(240px, 64cqi);
+    padding: 14px 16px;
+    background: #101721;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: #e2e8f4;
+    font: 400 14px/1.5 Inter, sans-serif;
+    box-shadow: 0 10px 24px #0006;
+  }
+  details:nth-of-type(2) p { left: auto; right: 0; }
+  details:last-child p { bottom: calc(100% + 8px); top: auto; }
+  @media (max-width: 1170px) {
+    figure { width: 52%; right: -3.4%; }
+  }
+  @media (max-width: 820px) {
+    figure { position: relative; width: min(100%, 560px); right: auto; margin-top: 20px; }
+  }
+  @media (max-width: 500px) {
+    details { font-size: clamp(10px, 2.9cqi, 12px); }
+    summary { gap: .4em; padding: .5em .7em; }
+    details:nth-of-type(2) { transform: translate(-60%, -50%); }
+  }
+</style>

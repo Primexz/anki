@@ -70,6 +70,9 @@ id_ed25519
 /web/dist/
 /web/coverage/
 /web/*.tsbuildinfo
+/site/node_modules/
+/site/.astro/
+/site/dist/
 npm-debug.log*
 playwright-report/
 test-results/

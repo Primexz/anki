@@ -1,0 +1,20 @@
+---
+interface Props {
+  name: string
+  size?: number
+}
+
+const { name, size = 18 } = Astro.props
+---
+<svg
+  aria-hidden="true"
+  width={size}
+  height={size}
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.8"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <use href={`${import.meta.env.BASE_URL}icons.svg#${name}`} />
+</svg>
