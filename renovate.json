@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":maintainLockFilesWeekly",
+    "helpers:pinGitHubActionDigests",
+    "security:minimumReleaseAgeCrate",
+    "security:minimumReleaseAgeNpm"
+  ],
+  "prConcurrentLimit": 4,
+  "docker-compose": {
+    "managerFilePatterns": ["deploy/https.yaml"]
+  },
+  "npm": {
+    "rangeStrategy": "update-lockfile"
+  },
+  "packageRules": [
+    {
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchIsBreaking": false,
+      "groupName": "Rust dependencies"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["web/package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "dashboard dependencies"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["site/package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "homepage dependencies"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "matchManagers": ["rust-toolchain", "dockerfile"],
+      "matchDepNames": ["rust"],
+      "groupName": "Rust toolchain"
+    }
+  ]
+}
