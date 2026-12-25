@@ -25,7 +25,7 @@ jobs:
         run: python3 -B tests/test_docs.py --tracked-only
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '26'
       - name: Prepare Linux inference dependencies
         run: |
           sudo apt-get update
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '26'
       - run: npm --prefix web audit
       - run: cargo install cargo-audit --locked
       # fastembed pulls in unmaintained fxhash via tokenizers, tk-encode and ptr_hash.
