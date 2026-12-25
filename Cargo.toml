@@ -30,7 +30,7 @@ sha2 = "0.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3"
 tokio = "1"
-toml = "0.9"
+toml = "1.0"
 uuid = "1"
 
 [profile.dev]
