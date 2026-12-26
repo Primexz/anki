@@ -153,9 +153,9 @@ class Instance:
             response = self.conn.getresponse()
             self.headers = response.headers
             data = response.read()
-            # Auth can reject a request before reading its body and close the
-            # socket after sending the response. Never replay a failed write.
-            if body is not None and response.status in (401, 403):
+            # Auth and routing can reject a request before reading its body.
+            # Discard the socket before the next request, without replaying writes.
+            if body is not None and response.status >= 400:
                 self.conn.close()
                 self.conn = None
         except BaseException:
