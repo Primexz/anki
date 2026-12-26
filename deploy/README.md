@@ -12,7 +12,7 @@ Match `uname -s` and `uname -m` to an archive target.
 | Platform | x86_64 | ARM64 |
 | --- | --- | --- |
 | Linux (glibc) | `x86_64-unknown-linux-gnu` | `aarch64-unknown-linux-gnu` |
-| macOS (Darwin) | `x86_64-apple-darwin` | `aarch64-apple-darwin` |
+| macOS | — | `aarch64-apple-darwin` |
 
 macOS builds lack Apple notarization. Download the archive, `build.json`, `dependencies.spdx.json`, `image.txt`, `SHA256SUMS` and `SHA256SUMS.sigstore.json` into an empty directory. Run there with Cosign 3. Replace the example tag and target. Stop on any mismatch.
 

@@ -21,7 +21,7 @@ Anki stores memories in SQLite on your machine or a private server.
 
 ## Install
 
-**Homebrew** (if available)
+**Homebrew** (Apple Silicon Macs and Linux on x86_64 or ARM64)
 
 ```sh
 brew install primexz/tap/anki

@@ -6,7 +6,7 @@ Report bugs with a small synthetic example. For suspected vulnerabilities, follo
 
 Use Rust 1.101.0, Node.js 26 and npm. Install native tools for your platform.
 
-- **macOS** — Run `xcode-select --install`, then `brew install cmake pkg-config`.
+- **macOS (Apple Silicon)** — Run `xcode-select --install`, then `brew install cmake pkg-config`.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential clang cmake libssl-dev pkg-config`.
 
 Install Just with `brew install just` or `cargo install just --locked`. From the repository root, run `just build` for `target/release/anki` or `just install` for `~/.local/bin/anki`. Both build the web UI first and embed it in the executable.

@@ -54,8 +54,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
@@ -219,8 +217,9 @@ jobs:
       - name: Sign checksums covering archives, SBOM and image reference
         working-directory: release
         run: |
-          test "$(find . -name '*.tar.gz' | wc -l)" -eq 4
-          sha256sum anki-"$GITHUB_REF_NAME"-{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}.tar.gz \
+          test "$(find . -name '*.tar.gz' | wc -l)" -eq 3
+          sha256sum "anki-$GITHUB_REF_NAME-aarch64-apple-darwin.tar.gz" \
+            anki-"$GITHUB_REF_NAME"-{aarch64,x86_64}-unknown-linux-gnu.tar.gz \
             dependencies.spdx.json build.json image.txt > SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: Publish the verified tag
@@ -229,5 +228,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            anki-"$GITHUB_REF_NAME"-{aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}.tar.gz \
+            "anki-$GITHUB_REF_NAME-"*.tar.gz \
             dependencies.spdx.json build.json image.txt SHA256SUMS SHA256SUMS.sigstore.json
