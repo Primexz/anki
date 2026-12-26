@@ -82,11 +82,15 @@ fn tracked_from_subdirectory_and_soft_ranking() {
     assert_eq!(check(&cwd, &r), "changed");
     fs::write(cwd.join("main.rs"), "fn other() {}").unwrap();
     assert_eq!(check(&cwd, &r), "symbol_missing");
+    let mut current = reference("src/main.rs");
+    current.symbol = Some("other".into());
+    enrich(&cwd, std::slice::from_mut(&mut current));
     let mut body = json!({"results":[
         {"id":"a","score":0.08,"references":[r]},
+        {"id":"neutral","score":0.0201},
         {"id":"b","score":0.02,"references":[{"path":"src/main.rs"}]},
         {"id":"c","score":0.018,"references":[r]},
-        {"id":"d","score":0.0179,"references":[{"path":"src/main.rs","symbol":"other"}]},
+        {"id":"d","score":0.0179,"references":[current]},
         {"id":"e","score":0.01}
     ]});
     annotate(&cwd, &mut body, Instant::now() + AUTOMATIC);
@@ -95,9 +99,11 @@ fn tracked_from_subdirectory_and_soft_ranking() {
         hits.iter()
             .map(|h| h["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["a", "b", "d", "c", "e"]
+        ["a", "neutral", "b", "d", "c", "e"]
     );
-    assert_eq!(hits[3]["score"], 0.018);
+    assert_eq!(hits[2]["checkout"], "unknown");
+    assert_eq!(hits[3]["checkout"], "matches");
+    assert_eq!(hits[4]["score"], 0.018);
     assert!(!body.to_string().contains("main.rs"));
     fs::remove_file(cwd.join("main.rs")).unwrap();
     assert_eq!(check(&cwd, &r), "missing");
@@ -114,6 +120,11 @@ fn historical_refs_detached_divergence_and_exact_move() {
     git(root, &["checkout", "-qb", "side"]);
     assert_eq!(check(root, &r), "other_branch");
     git(root, &["commit", "--allow-empty", "-qm", "side"]);
+    let mut historical = reference("src/main.rs");
+    historical.commit = Some(head.clone());
+    assert_eq!(check(root, &historical), "unknown");
+    historical.branch = r.branch.clone();
+    assert_eq!(check(root, &historical), "other_branch");
     let mut old = reference("src/main.rs");
     old.commit = Some(git(root, &["rev-parse", "HEAD"]));
     git(root, &["checkout", "-q", "--detach", &head]);
@@ -282,7 +293,9 @@ fn ignores_checkout_git_on_path() {
     // Isolate PATH changes from all other tests in this process.
     if env::var_os("ANKI_GIT_PATH_FIXTURE").is_some() {
         let cwd = env::current_dir().unwrap();
-        assert_eq!(check(&cwd, &reference("src/main.rs")), "matches");
+        let mut r = reference("src/main.rs");
+        enrich(&cwd, std::slice::from_mut(&mut r));
+        assert_eq!(check(&cwd, &r), "matches");
         assert_eq!(
             branch(Some("current".into())).unwrap().as_deref(),
             Some("main")
@@ -361,6 +374,7 @@ fn canonical_fallback_only_opens_manual_files_inside_project() {
 
 #[test]
 fn manual_verification_streams_large_files_and_marks_incomplete() {
+    use sha2::{Digest, Sha256};
     use std::io::Write;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -368,27 +382,34 @@ fn manual_verification_streams_large_files_and_marks_incomplete() {
     let mut chunk = vec![b'a'; 64 * 1024];
     chunk[64 * 1024 - 2..].copy_from_slice(b"fn");
     file.write_all(&chunk).unwrap();
+    let mut hash = Sha256::new_with_prefix(&chunk);
     chunk.fill(b'b');
     chunk[..5].copy_from_slice(b" test");
     for _ in 0..256 {
         file.write_all(&chunk).unwrap();
+        hash.update(&chunk);
     }
     drop(file);
     fs::File::create(root.join("limit"))
         .unwrap()
         .set_len(257 * 1024 * 1024)
         .unwrap();
-    let refs = ["large", "limit"].map(|path| crate::Reference {
+    let mut refs = ["large", "limit"].map(|path| crate::Reference {
         path: path.into(),
         symbol: Some("fn test".into()),
         ..Default::default()
     });
+    refs[0].hash = Some(format!("{:x}", hash.finalize()));
     let report = verify(root, "fixture", &refs);
     assert_eq!(report["stale"], 0);
     assert_eq!(report["incomplete"], 1);
     assert_eq!(report["references"][0]["checkout"], "matches");
     assert_eq!(report["references"][1]["checkout"], "unknown");
     assert_eq!(report["references"][1]["stale"], false);
+    assert_eq!(
+        report["references"][1]["issues"],
+        json!(["file unavailable or verification limit reached"])
+    );
 }
 
 #[cfg(unix)]
@@ -404,6 +425,7 @@ fn six_historical_files_share_one_recent_ancestor_walk() {
     }
     git(root, &["add", "--", "src"]);
     git(root, &["commit", "-qm", "files"]);
+    enrich(root, &mut refs);
     for r in &mut refs {
         r.commit = Some(git(root, &["rev-parse", "HEAD"]));
         git(root, &["commit", "--allow-empty", "-qm", "next"]);

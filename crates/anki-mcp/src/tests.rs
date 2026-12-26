@@ -337,7 +337,8 @@ async fn rpc(enabled: bool) {
     let cwd = temp.path().join("repo");
     std::fs::create_dir_all(cwd.join(".git")).unwrap();
     std::fs::write(cwd.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(cwd.join(".anki.toml"), "[project]\nid='prj_a'").unwrap();
+    let link = cwd.join(".anki.toml");
+    std::fs::write(&link, "[project]\nid='prj_a'").unwrap();
     if !enabled {
         std::fs::write(temp.path().join("config.toml"), "[capture]\nenabled=false\n[mcp]\ndefault_budget=3800\nmax_budget=100000\ndefault_limit=75").unwrap();
     }
@@ -603,6 +604,70 @@ async fn rpc(enabled: bool) {
     let reply = receive!();
     assert!(reply["error"].is_object() || reply["result"]["isError"] == true);
     assert!(requests.try_recv().is_err());
+    // Keep this MCP session open across relinking, unlinking and a broken link.
+    let mut id = 500;
+    let broken = Some("private-invalid-link");
+    for (binding, explicit, expected) in [
+        (Some("[project]\nid='prj_b'"), false, Ok(Some("prj_b"))),
+        (None, false, Ok(None)),
+        (broken, false, Err("Invalid local project link")),
+        (broken, true, Ok(Some("prj_c"))),
+    ] {
+        match binding {
+            Some(contents) => std::fs::write(&link, contents).unwrap(),
+            None => std::fs::remove_file(&link).unwrap(),
+        }
+        for (name, mut args) in [
+            ("anki_search", json!({"query":"abc"})),
+            (
+                "anki_remember",
+                json!({"title":"t","kind":"note","content":"private fixture"}),
+            ),
+            ("anki_graph", json!({})),
+            ("anki_review", json!({})),
+        ] {
+            let key = if name == "anki_remember" {
+                "project_id"
+            } else {
+                "project"
+            };
+            if explicit {
+                args[key] = json!("prj_c");
+            }
+            id += 1;
+            send!(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}})
+            );
+            let reply = receive!();
+            let project = match expected {
+                Err(message) => {
+                    assert_eq!(reply["result"]["isError"], true);
+                    assert_eq!(reply["result"]["content"][0]["text"], message);
+                    assert!(requests.try_recv().is_err());
+                    continue;
+                }
+                Ok(project) => project,
+            };
+            assert_ne!(reply["result"]["isError"], true);
+            let (_, uri, _, body) = requests.try_recv().unwrap();
+            if let Some(query) = uri.query() {
+                let scope = form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "project");
+                assert_eq!(scope.as_ref().map(|(_, v)| v.as_ref()), project);
+            } else {
+                assert_eq!(body[key], json!(project));
+            }
+        }
+    }
+    send!(
+        json!({"jsonrpc":"2.0","id":520,"method":"tools/call","params":{"name":"anki_remember",
+        "arguments":{"title":"t","kind":"note","content":"data","shared":true}}})
+    );
+    assert_ne!(receive!()["result"]["isError"], true);
+    assert_eq!(
+        requests.try_recv().unwrap().3.get("project_id"),
+        Some(&Value::Null)
+    );
+    std::fs::write(&link, "[project]\nid='prj_a'").unwrap();
     for (index,(name,args,route)) in [
         ("anki_search",json!({"query":"abc"}),"POST /api/1.0/search"),
         ("anki_search",json!({"query":"abc","semantic":null}),"POST /api/1.0/search"),
@@ -698,6 +763,9 @@ async fn rpc(enabled: bool) {
                 args["idempotency_key"].as_str().unwrap()
             );
             assert!(body.get("idempotency_key").is_none());
+            if name == "anki_remember" {
+                assert_eq!(body["project_id"], "prj_a");
+            }
             if name == "anki_manage" {
                 assert_eq!(headers["if-match"], "\"1\"");
                 assert_eq!(

@@ -28,7 +28,7 @@ To disable capture, set `mode = "off"` under `[automation]` in the client’s `~
 
 ## Git references and corrections
 
-When an agent cites a tracked file, capture can add its hash, branch and commit ID to the repository-relative path. Git checks never upload code, diffs, paths outside the repository, commit messages, credentials, remote URLs or Git history.
+When an agent cites a tracked file, capture can add its hash, branch and commit ID to the repository-relative path. Without a saved file hash, an otherwise matching reference returns `unknown` because its contents may have changed. Git checks never upload code, diffs, paths outside the repository, commit messages, credentials, remote URLs or Git history.
 
 Linked projects compare returned references locally, even with a remote server. To let hooks infer the project from the Git folder name and let capture send automatically added Git metadata to a remote server, set `remote_identifiers = true` under `[hooks]` in the client’s `~/.anki/config.toml`.
 

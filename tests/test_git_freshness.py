@@ -248,6 +248,36 @@ class GitFreshness(MaintenanceCase):
         self.assertTrue(self.search(budget=128))
         self.assert_private(self.requests)
 
+    def test_tracking_after_capture_cannot_prove_unchanged_contents(self):
+        self.client = self.mcp(self.src)
+        pending = self.src / "pending.rs"
+        pending.write_text("fn flush() { immediate(); }\n")
+        path = {"path": "src/pending.rs"}
+        symbol = {**path, "symbol": "flush"}
+        single, mixed = self.client.call("anki_capture", {"memories": [
+            {**RULE, "references": [path]},
+            {**RULE, "title": "SQLite flush", "content": "Flush pending writes immediately.",
+             "references": [WRITE, symbol]},
+        ]})["ids"]
+        refs = self.api("GET", "/memories/" + mixed)["references"]
+        self.assertIn("hash", refs[0])
+        self.assertEqual(refs[1], symbol)
+        self.git("add", "src/pending.rs")
+        pending.write_text("fn flush() { deferred(); }\n")
+        hits = self.search()
+        for mid in (single, mixed):
+            self.assertEqual(hits[mid]["checkout"], "unknown")
+        report = json.loads(self.lab.cli("--json", "verify", mixed, cwd=self.src).stdout)
+        self.assertEqual((report["stale"], report["incomplete"]), (0, 1))
+        checked, partial = report["references"]
+        self.assertEqual(checked["checkout"], "matches")
+        self.assertEqual(partial["checkout"], "unknown")
+        self.assertIn("no saved file hash", partial["issues"][0])
+        pending.write_text("fn drain() {}\n")
+        self.assertEqual(self.search()[mixed]["checkout"], "symbol_missing")
+        pending.unlink()
+        self.assertEqual(self.search()[single]["checkout"], "missing")
+
     def test_branch_commit_and_rename_hints(self):
         project = self.project()
         self.lab.cli("project", "use", project, cwd=self.src.parent)

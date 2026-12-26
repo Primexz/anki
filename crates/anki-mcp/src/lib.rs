@@ -16,7 +16,7 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use url::form_urlencoded;
@@ -38,8 +38,14 @@ struct Anki {
     cwd: PathBuf,
     automation: AutomationMode,
     settings: McpConfig,
-    project: Option<String>,
     tool_router: ToolRouter<Self>,
+}
+
+fn resolve_project(cwd: &Path, explicit: Option<String>) -> Result<Option<String>> {
+    if explicit.is_some() {
+        return Ok(explicit);
+    }
+    anki_client::project_in(cwd).map_err(|_| anyhow::anyhow!("Invalid local project link"))
 }
 
 fn memory_path(id: &str) -> Result<String> {
@@ -82,7 +88,7 @@ fn respond(result: Result<Value>, cap: usize) -> CallToolResult {
 #[tool_router]
 impl Anki {
     fn new(client: Client, home: PathBuf, cwd: PathBuf) -> Result<Self> {
-        let project = anki_client::project_in(&cwd)?;
+        resolve_project(&cwd, None)?;
         let automation = anki_client::capture::mode(&home)?;
         let mut tool_router = Self::tool_router();
         let settings = Config::load(&home)?.mcp;
@@ -108,7 +114,6 @@ impl Anki {
             cwd,
             automation,
             settings,
-            project,
             tool_router,
         })
     }
@@ -135,7 +140,7 @@ impl Anki {
         } else if body.get("project").is_none() {
             // Preserve MCP project resolution independently of Git enrichment.
             // Checking a linked scope needs no identifiers from the checkout.
-            if let Some(id) = anki_client::project_in(&self.cwd)? {
+            if let Some(id) = resolve_project(&self.cwd, None)? {
                 body["project"] = json!(id);
             } else if self.capture_allowed()
                 && let Some(name) = anki_client::capture::project_name(&self.cwd)?
@@ -257,8 +262,8 @@ impl Anki {
             async {
                 if args.shared == Some(true) {
                     ensure!(args.project_id.is_none(), "choose shared or project_id");
-                } else if args.project_id.is_none() {
-                    args.project_id = self.project.clone();
+                } else {
+                    args.project_id = resolve_project(&self.cwd, args.project_id)?;
                 }
                 ensure!(
                     args.shared != Some(false) || args.project_id.is_some(),
@@ -361,7 +366,7 @@ impl Anki {
         );
         let path = {
             let mut query = form_urlencoded::Serializer::new(String::new());
-            if let Some(project) = args.project.or_else(|| self.project.clone()) {
+            if let Some(project) = resolve_project(&self.cwd, args.project)? {
                 query.append_pair("project", &project);
             }
             if let Some(root) = args.root {
@@ -393,7 +398,11 @@ impl Anki {
             .clamp(1, 500);
         let path = {
             let mut query = form_urlencoded::Serializer::new(String::new());
-            if let Some(project) = args.project.or_else(|| self.project.clone()) {
+            let project = match resolve_project(&self.cwd, args.project) {
+                Ok(project) => project,
+                Err(err) => return respond(Err(err), cap),
+            };
+            if let Some(project) = project {
                 query.append_pair("project", &project);
             }
             if let Some(reason) = args.reason {

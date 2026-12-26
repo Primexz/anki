@@ -200,6 +200,9 @@ impl Checkout {
                 _ => (),
             }
         }
+        if result.state == State::Matches && r.hash.is_none() {
+            result.issue(State::Unknown, "no saved file hash to verify contents");
+        }
         result
     }
 }

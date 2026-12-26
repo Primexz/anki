@@ -524,6 +524,62 @@ async fn exact_title(
     )
 }
 
+fn coordinates(term: &str) -> Option<&str> {
+    let (path, location) = term.split_once(':')?;
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (line, column) = location.split_once(':').unwrap_or((location, "0"));
+    (number(line) && number(column)).then_some(path)
+}
+
+fn cited_path(term: &str) -> Option<&str> {
+    let path = coordinates(term)?;
+    (path.contains('/') && !path.split('/').any(|p| matches!(p, "" | "." | ".."))).then_some(path)
+}
+
+// Restrict the fallback to one plain source filename. The character set also
+// keeps both the FTS phrase and the GLOB suffix literal.
+fn source_name(term: &str) -> Option<&str> {
+    let name = coordinates(term).unwrap_or(term);
+    let (stem, ext) = name.rsplit_once('.')?;
+    // Avoid treating arbitrary host:port pairs or version strings as files.
+    (matches!(
+        ext,
+        "rs" | "go" | "py" | "ts" | "tsx" | "js" | "jsx" | "java" | "c" | "cpp" | "h"
+    ) && stem.bytes().any(|b| b.is_ascii_alphabetic())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then_some(name)
+}
+
+async fn identifier_hits(
+    conn: &mut SqliteConnection,
+    r: &SearchRequest,
+    exact: &[&str],
+    allowed: Option<&str>,
+) -> Result<Vec<SqliteRow>> {
+    let mut sql = Sql::new(
+        "WITH hits AS MATERIALIZED (
+        SELECT m.id,s.section_id,s.ordinal FROM search_identifiers i
+        CROSS JOIN search_sections s ON s.section_id=i.section_id
+        CROSS JOIN memories m ON m.id=s.memory_id WHERE i.term IN (SELECT value FROM json_each(",
+    );
+    sql.push_bind(serde_json::to_string(exact)?).push("))");
+    if let Some(ids) = allowed {
+        sql.push(" AND i.section_id IN (SELECT value FROM json_each(")
+            .push_bind(ids)
+            .push("))");
+    } else {
+        scope(&mut sql, r);
+    }
+    sql.push(" ORDER BY i.term,i.section_id LIMIT ").push_bind(POSTINGS).push("
+        ), counts AS (SELECT id,section_id,ordinal,count(*) AS matches FROM hits GROUP BY section_id),
+        best AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY matches DESC,ordinal) AS n FROM counts)
+        SELECT id,section_id,CAST(matches AS REAL) AS metric FROM best WHERE n=1
+        ORDER BY matches DESC,ordinal,id LIMIT ").push_bind(r.pool());
+    Ok(sql.build().fetch_all(conn).await?)
+}
+
 async fn lexical(
     conn: &mut SqliteConnection,
     r: &SearchRequest,
@@ -568,28 +624,38 @@ async fn lexical(
     let single = !query.contains(char::is_whitespace);
     if single || !code.is_empty() {
         let exact = if single {
-            vec![query]
+            // Look up quoted coordinates literally before removing the suffix.
+            let bare = query.trim_matches(['`', '\'', '"']);
+            if bare != query && cited_path(bare).is_some() {
+                vec![query, bare]
+            } else {
+                vec![query]
+            }
         } else {
             code.iter().map(|s| **s).collect()
         };
-        let mut sql=Sql::new("WITH hits AS MATERIALIZED (
-            SELECT m.id,s.section_id,s.ordinal FROM search_identifiers i
-            CROSS JOIN search_sections s ON s.section_id=i.section_id
-            CROSS JOIN memories m ON m.id=s.memory_id WHERE i.term IN (SELECT value FROM json_each(");
-        sql.push_bind(serde_json::to_string(&exact)?).push("))");
-        if let Some(ids) = &allowed {
-            sql.push(" AND i.section_id IN (SELECT value FROM json_each(")
-                .push_bind(ids)
-                .push("))");
-        } else {
-            scope(&mut sql, r);
+        let mut rows = identifier_hits(conn, r, &exact, allowed.as_deref()).await?;
+        // Never reinterpret a literal identifier that already matched in scope.
+        if rows.is_empty() {
+            let paths = exact
+                .iter()
+                .filter_map(|s| cited_path(s))
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                rows = identifier_hits(conn, r, &paths, allowed.as_deref()).await?;
+            }
         }
-        sql.push(" ORDER BY i.term,i.section_id LIMIT ").push_bind(POSTINGS).push("
-            ), counts AS (SELECT id,section_id,ordinal,count(*) AS matches FROM hits GROUP BY section_id),
-            best AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY matches DESC,ordinal) AS n FROM counts)
-            SELECT id,section_id,CAST(matches AS REAL) AS metric FROM best WHERE n=1
-            ORDER BY matches DESC,ordinal,id LIMIT ").push_bind(r.pool());
-        let rows = sql.build().fetch_all(&mut *conn).await?;
+        // A unique, verified reference is code evidence. Leave ambiguous
+        // names to the ordinary topic search and never override a literal.
+        if rows.is_empty() && results.is_empty() && !single {
+            let mut files = code.iter().filter_map(|s| source_name(s));
+            if let (Some(name), None) = (files.next(), files.next()) {
+                let hits = fts(conn, r, Fts::Basename(name), allowed.as_deref()).await?;
+                if hits.len() == 1 {
+                    rows = hits;
+                }
+            }
+        }
         let precise = single && query.chars().any(|c| !c.is_alphanumeric()) && rows.len() == 1;
         merge(
             results,
@@ -613,7 +679,7 @@ async fn lexical(
     if words.is_empty() {
         return Ok(());
     }
-    let mut rows = fts(conn, r, &words, allowed.as_deref()).await?;
+    let mut rows = fts(conn, r, Fts::Words(&words), allowed.as_deref()).await?;
     if rows.is_empty() && words.len() > 1 {
         let mut rare = Vec::new();
         for word in &words {
@@ -637,24 +703,32 @@ async fn lexical(
             retry.extend(words.iter().max_by_key(|s| s.len()).cloned());
         }
         while !retry.is_empty() && rows.is_empty() {
-            rows = fts(conn, r, &retry, allowed.as_deref()).await?;
+            rows = fts(conn, r, Fts::Words(&retry), allowed.as_deref()).await?;
             retry.pop();
         }
     }
     merge(results, rows, Channel::Bm25, 1.)
 }
 
+enum Fts<'a> {
+    Words(&'a [String]),
+    Basename(&'a str),
+}
+
 async fn fts(
     conn: &mut SqliteConnection,
     r: &SearchRequest,
-    words: &[String],
+    terms: Fts<'_>,
     allowed: Option<&str>,
 ) -> Result<Vec<SqliteRow>> {
-    let expr = words
-        .iter()
-        .map(|s| format!("\"{s}\""))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let expr = match terms {
+        Fts::Basename(name) => format!("sources : \"{name}\""),
+        Fts::Words(words) => words
+            .iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+    };
     let mut sql = Sql::new(
         "WITH hits AS MATERIALIZED (
         SELECT m.id,s.section_id,s.ordinal,bm25(search_fts,10.0,5.0,4.0,6.0,1.0) AS metric
@@ -675,9 +749,20 @@ async fn fts(
     } else {
         scope(&mut sql, r);
     }
-    sql.push(" ORDER BY search_fts.rowid LIMIT ").push_bind(POSTINGS).push("
-        ), best AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY metric,ordinal) AS n FROM hits)
-        SELECT id,section_id,metric FROM best WHERE n=1 ORDER BY metric,id LIMIT ").push_bind(r.pool());
+    sql.push(" ORDER BY search_fts.rowid LIMIT ")
+        .push_bind(POSTINGS)
+        .push(")");
+    if let Fts::Basename(name) = terms {
+        // Only metadata sections contain sources. Check literal path suffixes
+        // by memory ID. At the posting cap a second match may be hidden.
+        sql.push(" SELECT id,section_id,1.0 AS metric FROM hits WHERE (SELECT count(*) FROM hits)<")
+            .push_bind(POSTINGS)
+            .push(" AND EXISTS (SELECT 1 FROM memory_references WHERE memory_id=hits.id AND ('/' || path) GLOB ")
+            .push_bind(format!("*/{name}")).push(") LIMIT 2");
+    } else {
+        sql.push(", best AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY metric,ordinal) AS n FROM hits)
+            SELECT id,section_id,metric FROM best WHERE n=1 ORDER BY metric,id LIMIT ").push_bind(r.pool());
+    }
     Ok(sql.build().fetch_all(conn).await?)
 }
 
@@ -717,6 +802,126 @@ async fn expand(
 mod tests {
     use super::*;
     use anki_embeddings::{DIM, MODEL, QueryVector};
+
+    #[test]
+    fn coordinates_require_a_relative_path_and_numeric_suffix() {
+        assert_eq!(cited_path("src/net.rs:42:7"), Some("src/net.rs"));
+        assert_eq!(source_name("net_io.rs:42"), Some("net_io.rs"));
+        for term in [
+            "Cache::read",
+            "Cache::42",
+            "localhost:8080",
+            "example.org:443",
+            "https://example.org/src/net.rs:42",
+            "v1.2.3:42",
+            "../src/net.rs:42",
+            "/src/net.rs:42",
+            "src/net.rs:42:7:2",
+            "src/net.rs:line",
+            "src/net.rs:42:",
+        ] {
+            assert_eq!(cited_path(term), None, "{term}");
+            assert_eq!(source_name(term), None, "{term}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_file_citations_keep_scope_and_literal_priority() -> Result<()> {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(":memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("../../../migrations/0001_core.sql"))
+            .execute(&db)
+            .await?;
+        sqlx::raw_sql(r#"INSERT INTO projects VALUES('p','project','',''),('q','other','','');
+            WITH modules(name) AS (VALUES ('ledger'),('billing'),('routing'),('profile'),('assets'),('render')),
+            examples(id,path) AS (VALUES ('local','src/net_io.rs'),('other','src/net_io.rs'),
+                ('near','src/net-io.rs'),('literal','src/net_io.rs:9'),
+                ('decoy','timeout') UNION ALL SELECT name,'src/'||name||'/codec.rs' FROM modules)
+            INSERT INTO memories SELECT id,id,CASE WHEN id='near' THEN 'fix timeout in' ELSE '' END,
+                CASE WHEN id IN ('literal','decoy') THEN path ELSE 'text' END,
+                'note',CASE WHEN id='other' THEN 'q' ELSE 'p' END,'[]',
+                CASE WHEN id IN ('literal','decoy') THEN '[]' ELSE json_array(json_object('path',path)) END,
+                'normal','active',1,'','','','',0 FROM examples;
+            INSERT INTO memory_references(memory_id,ordinal,path,symbol)
+                SELECT id,0,json_extract("references",'$[0].path'),'connect' FROM memories
+                WHERE "references"!='[]';"#).execute(&db).await?;
+        crate::init(&db).await?;
+        for path in ["src/net_io.rs", "src/net_io.rs:42", "`src/net_io.rs:42:7`"] {
+            let mut input = json!({"query":format!("fix timeout in {path}"),"project":"p",
+                "file":"src/net_io.rs","symbol":"connect","explain":true});
+            let output = search(&db, &input).await?;
+            assert_eq!(output["results"].as_array().unwrap().len(), 1);
+            assert_eq!(output["results"][0]["id"], "local");
+            assert_eq!(output["results"][0]["explanation"]["identifier"]["rank"], 1);
+            input["symbol"] = json!("wrong");
+            assert_eq!(search(&db, &input).await?["results"], json!([]));
+        }
+        for (query, expected) in [
+            ("fix timeout in src/net_io.rs:9", "literal"),
+            ("\"src/net_io.rs:9\"", "literal"),
+            ("`src/net_io.rs:42`", "local"),
+            ("'src/net_io.rs:42:7'", "local"),
+            ("fix timeout in net_io.rs", "local"),
+            ("fix timeout in net_io.rs:42", "local"),
+            ("fix timeout in net_io.rs:42:7", "local"),
+            ("fix timeout in src/net-io.rs net_io.rs", "near"),
+        ] {
+            let output = search(&db, &json!({"query":query,"project":"p","explain":true})).await?;
+            assert_eq!(output["results"][0]["id"], expected, "{query}");
+            assert_eq!(
+                output["results"][0]["explanation"]["identifier"],
+                json!({"rank":1,"value":1.0,"rrf":3.0/61.0}),
+                "{query}"
+            );
+            if query == "fix timeout in net_io.rs" {
+                assert!(output["results"][0]["explanation"].get("bm25").is_none());
+                assert_eq!(output["results"][1]["id"], "near");
+                assert_eq!(output["results"][1]["explanation"]["bm25"]["rank"], 1);
+            }
+        }
+        for name in [
+            "ledger", "billing", "routing", "profile", "assets", "render",
+        ] {
+            let query = format!("codec.rs {name} regression");
+            let output = search(&db, &json!({"query":query,"project":"p","explain":true})).await?;
+            assert_eq!(output["results"].as_array().unwrap().len(), 1, "{query}");
+            assert_eq!(output["results"][0]["id"], name);
+            assert!(
+                output["results"][0]["explanation"]
+                    .get("identifier")
+                    .is_none()
+            );
+        }
+
+        // Fill the scoped probe with folded lookalikes. Only one literal
+        // path is visible within the cap, so uniqueness is inconclusive.
+        sqlx::query(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?)
+            INSERT INTO memories SELECT 'fold'||i,'fold','','text','note','p','[]','[]','normal',
+            'active',1,'','','','',0 FROM seq",
+        )
+        .bind(POSTINGS - 2)
+        .execute(&db)
+        .await?;
+        sqlx::query("INSERT INTO search_sections(memory_id,revision,ordinal,title,summary,tags,sources,body)
+            SELECT id,1,0,title,'','','src/net-io.rs','' FROM memories WHERE title='fold'")
+            .execute(&db).await?;
+        let output = search(
+            &db,
+            &json!({"query":"fix timeout in net_io.rs","project":"p","explain":true}),
+        )
+        .await?;
+        assert_eq!(output["results"][0]["id"], "near");
+        assert!(
+            output["results"][0]["explanation"]
+                .get("identifier")
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn cosine_alone_must_reach_the_direct_match_threshold() {
         for (value, expected) in [(0.6499, false), (0.65, true)] {
