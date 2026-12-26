@@ -8,6 +8,9 @@
     "security:minimumReleaseAgeNpm"
   ],
   "prConcurrentLimit": 4,
+  "lockFileMaintenance": {
+    "skipInstalls": false
+  },
   "docker-compose": {
     "managerFilePatterns": ["deploy/https.yaml"]
   },
