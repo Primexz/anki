@@ -9,7 +9,6 @@ interface Props {
 const { label, inline } = Astro.props
 ---
 <div class:list={['command', { inline }]}>
-  {inline && <span class="prompt" aria-hidden="true">$</span>}
   <code><slot /></code>
   <button type="button" aria-label={label}>
     <Icon name="copy" size={17} />
@@ -51,16 +50,17 @@ const { label, inline } = Astro.props
     align-items: center;
     gap: 10px;
     min-height: 50px;
-    padding: 0 5px 0 16px;
+    padding: 4px 5px 4px 16px;
     background: #10141c;
+    text-align: left;
   }
-  .prompt { color: var(--mint); font-family: var(--mono); }
   code {
     flex: 1;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font: 14px/1.85 var(--mono);
   }
+  .inline code { font-size: 12.5px; line-height: 1.55; }
   button {
     display: grid;
     place-items: center;
@@ -91,7 +91,7 @@ const { label, inline } = Astro.props
     code { font-size: 13px; }
     .command { gap: 7px; padding-inline: 12px 5px; }
   }
-  @media (max-width: 360px) {
-    .inline code { font-size: 11.5px; letter-spacing: -.025em; }
+  @media (max-width: 380px) {
+    .inline code { font-size: 3.2vw; letter-spacing: -.025em; }
   }
 </style>

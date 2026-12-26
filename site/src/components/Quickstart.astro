@@ -4,9 +4,10 @@ import Icon from './Icon.astro'
 
 interface Props {
   repo: string
+  homebrewSetup: string
 }
 
-const { repo } = Astro.props
+const { repo, homebrewSetup } = Astro.props
 const agents = [
   { id: 'codex', label: 'Codex', mcp: 'codex mcp add' },
   { id: 'claude', label: 'Claude Code', mcp: 'claude mcp add --transport stdio --scope user' },
@@ -34,14 +35,15 @@ const agents = [
   <div class="steps">
     <h3>Install and start the server</h3>
     <div class="brew">
-      <Command label="Copy Homebrew setup commands">{'brew install primexz/tap/anki\nanki init && anki serve'}</Command>
+      <Command label="Copy Homebrew setup commands">{homebrewSetup}</Command>
+      <p>Run these commands once without <code>sudo</code>. Homebrew starts Anki in the background immediately and at each login.</p>
     </div>
     <div class="cargo">
       <Command label="Copy Cargo setup commands">{`cargo install --locked --git ${repo}.git anki\nanki init && anki serve`}</Command>
       <p>The Cargo install omits the web UI. To include it, <a href={`${repo}/blob/master/CONTRIBUTING.md#build-from-source`}>build from source</a>.</p>
     </div>
     <h3>Connect your agent</h3>
-    <p>Open a second terminal in your project root. Only create a token for a trusted agent. It can read and edit all projects.</p>
+    <p><span class="cargo">Open a second terminal. </span>Run these commands in your project root. Only create a token for a trusted agent. It can read and edit all projects.</p>
     {agents.map(({ id, label, mcp }) => (
       <div class={id}>
         <Command label={`Copy ${label} setup commands`}>{[

@@ -21,27 +21,31 @@ Anki stores memories in SQLite on your machine or a private server.
 
 ## Install
 
+Choose one method to install and start Anki.
+
 **Homebrew** (Apple Silicon Macs and Linux on x86_64 or ARM64)
 
 ```sh
 brew install primexz/tap/anki
+brew services start primexz/tap/anki
 ```
+
+Run both commands once without `sudo`. Homebrew starts Anki in the background immediately and at each login.
 
 **Cargo**
 
 ```sh
 cargo install --locked --git https://github.com/Primexz/anki.git anki
-```
-
-A clean Cargo Git install omits the web UI. For the UI, [build from source](CONTRIBUTING.md#build-from-source) or [verify a signed release](deploy/README.md#verify-a-release) if available.
-
-## Start the server
-
-```sh
 anki init && anki serve
 ```
 
-Use `anki serve` on later starts. In another terminal, check that `anki doctor` reports `"ok": true`.
+Keep this terminal open and use another for the next steps. On later starts, run `anki serve`.
+
+A clean Cargo Git install omits the web UI. For the UI, [build from source](CONTRIBUTING.md#build-from-source) or [verify a signed release](deploy/README.md#verify-a-release).
+
+## Check the server
+
+Run `anki doctor` and check for `"ok": true`.
 
 With the UI installed, open [127.0.0.1:7391](http://127.0.0.1:7391/), paste the contents of `~/.anki/owner.token` into **Owner token** and click **Sign in**. Never share this token with an agent.
 
