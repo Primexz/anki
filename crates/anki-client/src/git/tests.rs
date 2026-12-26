@@ -399,7 +399,7 @@ fn manual_verification_streams_large_files_and_marks_incomplete() {
         symbol: Some("fn test".into()),
         ..Default::default()
     });
-    refs[0].hash = Some(format!("{:x}", hash.finalize()));
+    refs[0].hash = Some(hex::encode(hash.finalize()));
     let report = verify(root, "fixture", &refs);
     assert_eq!(report["stale"], 0);
     assert_eq!(report["incomplete"], 1);

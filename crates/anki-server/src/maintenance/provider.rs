@@ -423,7 +423,7 @@ impl Provider {
             llm.context_window,
             llm.max_output_tokens
         ]);
-        let config_id = format!("{:x}", Sha256::digest(config.to_string()));
+        let config_id = hex::encode(Sha256::digest(config.to_string()));
         Some(Self {
             client,
             endpoint,

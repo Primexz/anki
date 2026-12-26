@@ -722,7 +722,7 @@ async fn reindex_rejects_writes_without_waiting_and_releases_on_drop_and_failure
             ("maintenance.merge", merge(&s, &a, &b).await),
             ("reindex", json!({})),
         ] {
-            let mut attempt = Box::pin(peer.execute("owner", op, body));
+            let mut attempt = std::pin::pin!(peer.execute("owner", op, body));
             let Poll::Ready(Err(err)) = attempt.as_mut().poll(&mut cx) else {
                 panic!("{op} did not fail fast")
             };

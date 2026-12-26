@@ -104,8 +104,8 @@ struct Candidate {
 // Each set is sorted, so a merge walk only examines each term once.
 pub(super) fn similar(a: &[u8], b: &[u8]) -> bool {
     let count = (a.len() + b.len()) / 8;
-    let mut left = a.chunks_exact(8).peekable();
-    let mut right = b.chunks_exact(8).peekable();
+    let mut left = a.as_chunks::<8>().0.iter().peekable();
+    let mut right = b.as_chunks::<8>().0.iter().peekable();
     let mut common = 0;
     while let (Some(x), Some(y)) = (left.peek(), right.peek()) {
         match x.cmp(y) {

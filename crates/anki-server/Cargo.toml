@@ -17,11 +17,12 @@ axum.workspace = true
 futures-util.workspace = true
 httpdate = "1"
 mime_guess = "2"
-reqwest = { workspace = true, features = ["json", "rustls-tls"] }
+reqwest = { workspace = true, features = ["json"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
+hex.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 subtle = "2"

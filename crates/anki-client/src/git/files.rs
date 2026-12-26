@@ -266,7 +266,7 @@ pub(super) fn read(
         }
     }
     Evidence::File {
-        hash: format!("{:x}", sha.finalize()),
+        hash: hex::encode(sha.finalize()),
         symbols: (!binary).then_some(found),
     }
 }

@@ -8,9 +8,10 @@ license.workspace = true
 [dependencies]
 anki-domain.workspace = true
 anyhow.workspace = true
-reqwest = { workspace = true, features = ["json", "rustls-tls"] }
+reqwest = { workspace = true, features = ["json"] }
 serde.workspace = true
 serde_json.workspace = true
+hex.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true

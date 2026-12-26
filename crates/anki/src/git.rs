@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -14,8 +14,16 @@ use anki_client::git::{commit, open_inside, root, safe_path};
 
 fn digest(mut file: &File) -> Result<String> {
     let mut sha = Sha256::new();
-    io::copy(&mut file, &mut sha)?;
-    Ok(format!("{:x}", sha.finalize()))
+    let mut buffer = [0; 8192];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => sha.update(&buffer[..n]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(hex::encode(sha.finalize()))
 }
 
 fn relative<'a>(file: &'a Path, root: &Path) -> Result<&'a str> {
@@ -81,6 +89,21 @@ pub fn verify(id: &str, refs: &[Reference]) -> Result<Value> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn file_digest_matches_raw_bytes_across_buffer_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source");
+        let data: Vec<u8> = (0..=255).cycle().take(16387).collect();
+        for bytes in [&data[..0], &data[..8192], &data[..]] {
+            fs::write(&path, bytes)?;
+            assert_eq!(
+                digest(&File::open(&path)?)?,
+                hex::encode(Sha256::digest(bytes))
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn verify_rejects_traversal_and_git_options() -> Result<()> {

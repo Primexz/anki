@@ -4,7 +4,7 @@ Report bugs with a small synthetic example. For suspected vulnerabilities, follo
 
 ## Build from source
 
-Use Rust 1.95.0, Node.js 24 and npm. Install native tools for your platform.
+Use Rust 1.101.0, Node.js 26 and npm. Install native tools for your platform.
 
 - **macOS** — Run `xcode-select --install`, then `brew install cmake pkg-config`.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential clang cmake libssl-dev pkg-config`.

@@ -57,6 +57,8 @@ async function expectGraphFrame(page: Page, nodes: number, edges: number) {
           const frame = elements[0] as HTMLCanvasElement | undefined
           if (!frame) return null
           const host = frame.parentElement!
+          const stage = host.querySelector<HTMLCanvasElement>('canvas.sigma-stage')
+          if (stage && (frame.width !== stage.width || frame.height !== stage.height)) return null
           return {
             nodes: Number(frame.dataset.visibleNodes),
             edges: Number(frame.dataset.renderedEdges),
@@ -612,7 +614,7 @@ test('real owner session, graph and maintenance', async ({ page }) => {
     await button('Restore').click()
     await expect(inspector).toHaveCount(0)
     await sidebar(page, 'Graph').click()
-    await expect(page.locator('canvas.sigma-nodes')).toBeVisible()
+    await expect(page.locator('canvas.sigma-stage')).toBeVisible()
     await page.locator('.graph-host').click()
     await expect(inspector.getByRole('heading', { name: 'Build cache', exact: true })).toBeVisible()
     await button('Close memory').click()

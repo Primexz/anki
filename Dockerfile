@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS web
 WORKDIR /src/web
 COPY web/package*.json ./
 RUN npm ci --no-audit --no-fund
@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build && test -s dist/index.html
 
 # Prebuilt ONNX Runtime needs newer glibc and libstdc++ in both stages.
-FROM rust:1.95.0-trixie AS build
+FROM rust:1.100.1-trixie AS build
 WORKDIR /src
 ENV CARGO_BUILD_JOBS=3 CARGO_PROFILE_DEV_DEBUG=0
 ARG ANKI_SEMANTIC=true

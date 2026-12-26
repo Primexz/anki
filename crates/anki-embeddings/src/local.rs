@@ -43,7 +43,7 @@ const ARTIFACTS: [(usize, &str); 5] = [
 
 fn check(i: usize, size: usize, hash: Sha256) -> Result<()> {
     ensure!(
-        size == ARTIFACTS[i].0 && format!("{:x}", hash.finalize()) == ARTIFACTS[i].1,
+        size == ARTIFACTS[i].0 && hex::encode(hash.finalize()) == ARTIFACTS[i].1,
         "embedding artifact verification failed: {}",
         FILES[i]
     );

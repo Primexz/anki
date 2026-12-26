@@ -122,7 +122,7 @@ pub(super) async fn execute_merge(db: &mut Db, actor: &str, request: Merge) -> R
         &t.content,
     ))
     .map_err(|_| internal())?;
-    let token = format!("{:x}", Sha256::digest(payload));
+    let token = hex::encode(Sha256::digest(payload));
     if !preview && preview_token.as_deref() != Some(token.as_str()) {
         return Err(stale_preview());
     }

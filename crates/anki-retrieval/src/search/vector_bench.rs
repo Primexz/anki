@@ -1,9 +1,7 @@
 //! Opt-in benchmarks for HNSW recall, SQLite vector scans and cache performance.
 use super::*;
 use anki_embeddings::{DIM, MODEL, QueryVector};
-use hnsw::{Hnsw, Params, Searcher};
-use rand_pcg::Pcg64;
-use space::{Metric, Neighbor};
+use fast_hnsw::{Builder, distance::Distance};
 use std::time::{Duration, Instant};
 
 const K: usize = 10;
@@ -54,26 +52,28 @@ fn p95(mut times: Vec<Duration>) -> Duration {
     times[(times.len() * 95).div_ceil(100) - 1]
 }
 
-// Euclidean distance on unit vectors induces cosine order. Use the same
-// distance function for the linear baseline and graph to isolate graph loss.
-struct Angular;
-impl Metric<Point> for Angular {
-    type Unit = u64;
-    fn distance(&self, a: &Point, b: &Point) -> u64 {
-        let mut acc = [0f64; 8];
-        for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
-            for j in 0..8 {
-                let d = f64::from(x[j]) - f64::from(y[j]);
-                acc[j] += d * d;
-            }
+// Euclidean distance on unit vectors induces cosine order. Keep the exhaustive
+// baseline in f64 and round only at the HNSW API boundary.
+fn distance(a: &[f32], b: &[f32]) -> f64 {
+    let mut acc = [0f64; 8];
+    for (x, y) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for j in 0..8 {
+            let d = f64::from(x[j]) - f64::from(y[j]);
+            acc[j] += d * d;
         }
-        acc.iter().sum::<f64>().sqrt().to_bits()
+    }
+    acc.iter().sum::<f64>().sqrt()
+}
+struct Angular;
+impl Distance for Angular {
+    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        distance(a, b) as f32
     }
 }
 fn exact(points: &[Point], q: &Point) -> [usize; K] {
     let mut top = [(u64::MAX, usize::MAX); K];
     for (i, p) in points.iter().enumerate() {
-        let pair = (Angular.distance(p, q), i);
+        let pair = (distance(p, q).to_bits(), i);
         if pair < top[K - 1] {
             let at = top.partition_point(|entry| *entry < pair);
             top[at..].rotate_right(1);
@@ -88,14 +88,14 @@ fn exact(points: &[Point], q: &Point) -> [usize; K] {
 fn hnsw_comparison() {
     let corpus = points(0x31415926, N);
     let queries = points(0x12345678, 105);
-    let mut graph = Hnsw::<Angular, Point, Pcg64, 16, 32>::new_params(
-        Angular,
-        Params::new().ef_construction(160),
-    );
-    let mut searcher = Searcher::new();
+    let mut graph = Builder::new()
+        .m(16)
+        .ef_construction(160)
+        .seed(0x31415926)
+        .build(Angular);
     let start = Instant::now();
     for (i, p) in corpus.iter().enumerate() {
-        assert_eq!(graph.insert(*p, &mut searcher), i);
+        assert_eq!(graph.insert(p.to_vec()), i);
     }
     eprintln!("HNSW build {:?}", start.elapsed());
     let mut times = Vec::new();
@@ -115,19 +115,12 @@ fn hnsw_comparison() {
     for ef in [32, 128, 512] {
         let mut hits = 0;
         let mut times = Vec::new();
-        let mut buffer = [Neighbor {
-            index: 0,
-            distance: 0,
-        }; K];
         for (i, q) in queries.iter().enumerate() {
             let start = Instant::now();
-            let nearest = graph.nearest(q, ef, &mut searcher, &mut buffer);
+            let nearest = graph.search(q, K, ef);
             if i >= 5 {
                 times.push(start.elapsed());
-                hits += nearest
-                    .iter()
-                    .filter(|n| truth[i].contains(&n.index))
-                    .count();
+                hits += nearest.iter().filter(|n| truth[i].contains(&n.id)).count();
             }
         }
         let recall = hits as f64 / (times.len() * K) as f64;
@@ -381,9 +374,9 @@ async fn large_cache() -> Result<()> {
             .collect::<Vec<_>>();
         // Build independent exhaustive top-10 judgments for distinct memories.
         for (q, top) in queries.iter().zip(&mut truth) {
-            for (i, pair) in batch.chunks_exact(2).enumerate() {
-                let a = Angular.distance(q, &pair[0]);
-                let b = Angular.distance(q, &pair[1]);
+            for (i, pair) in batch.as_chunks::<2>().0.iter().enumerate() {
+                let a = distance(q, &pair[0]).to_bits();
+                let b = distance(q, &pair[1]).to_bits();
                 let candidate = (a.min(b), start + 2 * i + usize::from(b < a));
                 if candidate < top[K - 1] {
                     let at = top.partition_point(|entry| *entry < candidate);

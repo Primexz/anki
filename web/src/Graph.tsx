@@ -203,19 +203,41 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
     let observer: ResizeObserver | undefined
     const el = host.current!
     import('sigma')
-      .then(({ default: Sigma }) => {
+      .then(({ default: Sigma, DEFAULT_STYLES }) => {
         if (cancelled) return
+        let hover = ''
         const sigma = new Sigma(graph, el, {
-          stagePadding: 0,
-          renderLabels: false,
-          enableCameraRotation: false,
-          minCameraRatio: 0.07,
-          maxCameraRatio: 3,
-          defaultDrawNodeHover: () => {},
-          allowInvalidContainer: true,
+          settings: {
+            stagePadding: 0,
+            itemSizesReference: 'screen',
+            renderLabels: false,
+            enableCameraRotation: false,
+            minCameraRatio: 0.07,
+            maxCameraRatio: 3,
+            allowInvalidContainer: true,
+          },
+          styles: { nodes: { ...DEFAULT_STYLES.nodes, backdropVisibility: 'hidden' } },
+          edgeReducer(key) {
+            const id = hover || control.current.active
+            return id && graph.hasExtremity(key, id)
+              ? { color: graph.getNodeAttribute(id, 'color'), size: 1.75 }
+              : {}
+          },
         })
         renderer.current = sigma
         sigma.setCustomBBox({ x: [-0.5, 0.5], y: [-0.5, 0.5] })
+        // Sigma 4 renders the graph on one WebGL stage. Keep our captions in
+        // a separate non-interactive layer with the same pixel density.
+        const overlay = sigma.createCanvas('labels', { style: { pointerEvents: 'none' } })
+        const ctx = overlay.getContext('2d')!
+        sigma.on('resize', () => {
+          const { width, height } = sigma.getDimensions()
+          const stage = sigma.getStageCanvas()
+          overlay.width = stage.width
+          overlay.height = stage.height
+          ctx.setTransform(stage.width / width, 0, 0, stage.height / height, 0, 0)
+        })
+        sigma.resize(true)
         function resize() {
           fit(graph!, el)
           sigma.resize()
@@ -223,12 +245,10 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
         }
         observer = new ResizeObserver(resize)
         observer.observe(el)
-        const ctx = sigma.getCanvases().labels.getContext('2d')!
         const theme = getComputedStyle(document.documentElement)
         const background = theme.getPropertyValue('--bg').trim()
         const foreground = theme.getPropertyValue('--fg').trim()
         const textColor = theme.getPropertyValue('--text').trim()
-        let hover = ''
         sigma.on('enterNode', ({ node }) => {
           hover = node
           el.style.cursor = 'pointer'
@@ -252,12 +272,6 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
             }
           })
           control.current.select(nearest)
-        })
-        sigma.setSetting('edgeReducer', (key, attrs) => {
-          const id = hover || control.current.active
-          return id && graph.hasExtremity(key, id)
-            ? { ...attrs, color: graph.getNodeAttribute(id, 'color'), size: 1.75 }
-            : attrs
         })
         sigma.on('afterRender', () => {
           const { width, height } = sigma.getDimensions()
@@ -317,7 +331,7 @@ function Canvas({ network, select, active, light, labels, camera }: CanvasProps)
         else setZoom((z) => Math.max(0.5, Math.min(z / factor, 5)))
       },
       fit() {
-        void renderer.current?.getCamera().animatedReset()
+        void renderer.current?.getCamera().reset({ duration: 180 })
         setZoom(1)
       },
     }),
