@@ -2,11 +2,7 @@ name: anki
 
 services:
   anki:
-    build:
-      context: ..
-      args:
-        ANKI_SEMANTIC: ${ANKI_SEMANTIC:-true}
-    image: ${ANKI_IMAGE:-anki:local}
+    image: ${ANKI_IMAGE:-ghcr.io/primexz/anki:v1.0.0}
     restart: unless-stopped
     stop_grace_period: 30s
     ports:

@@ -21,33 +21,60 @@ Anki stores memories in SQLite on your machine or a private server.
 
 ## Install
 
-Choose one method to install and start Anki.
-
-**Homebrew** (Apple Silicon Macs and Linux on x86_64 or ARM64)
+**Homebrew** · Local agent on Apple Silicon Macs or Linux (x86_64 or ARM64)
 
 ```sh
 brew install primexz/tap/anki
 brew services start primexz/tap/anki
 ```
 
-Run both commands once without `sudo`. Homebrew starts Anki in the background immediately and at each login.
+Run both commands once without `sudo`. Anki starts now and at each login.
 
-**Cargo**
+<details>
+<summary><strong>Cargo</strong> · Local agent with a foreground server</summary>
 
 ```sh
 cargo install --locked --git https://github.com/Primexz/anki.git anki
 anki init && anki serve
 ```
 
-Keep this terminal open and use another for the next steps. On later starts, run `anki serve`.
+Keep this terminal open and use another for setup. On later starts, run `anki serve`.
 
-A clean Cargo Git install omits the web UI. For the UI, [build from source](CONTRIBUTING.md#build-from-source) or [verify a signed release](deploy/README.md#verify-a-release).
+Cargo omits the web UI. To include it, [build from source](CONTRIBUTING.md#build-from-source) or [verify a signed release](deploy/README.md#verify-a-release).
+
+</details>
+
+<details>
+<summary><strong>Docker</strong> · Server and web UI on amd64 or arm64</summary>
+
+Docker pulls the published image and persists data in the `anki-data` volume.
+
+```sh
+docker run -d --name anki \
+  --restart unless-stopped \
+  -p 127.0.0.1:7391:7391 \
+  -v anki-data:/var/lib/anki \
+  ghcr.io/primexz/anki:v1.0.0
+```
+
+Run `docker exec anki anki status`. To sign in at [127.0.0.1:7391](http://127.0.0.1:7391/), read the token privately with `docker exec anki cat /var/lib/anki/owner.token`. See [Compose and HTTPS](deploy/README.md#docker-compose).
+
+</details>
+
+<details>
+<summary><strong>Debian 13 or Ubuntu 24.04+</strong> · Server and web UI with systemd</summary>
+
+Choose a [GitHub release](https://github.com/Primexz/anki/releases) with `primexz-anki_VERSION_ARCH.deb` for amd64 or arm64. [Verify the package, install it and check the listener](deploy/README.md#debian-and-ubuntu) before signing in.
+
+</details>
+
+For Docker or systemd, [set up a separate client](deploy/README.md#agent-clients) only if you want to connect an agent.
 
 ## Check the server
 
-Run `anki doctor` and check for `"ok": true`.
+After Homebrew or Cargo setup, run `anki doctor` and check for `"ok": true`.
 
-With the UI installed, open [127.0.0.1:7391](http://127.0.0.1:7391/), paste the contents of `~/.anki/owner.token` into **Owner token** and click **Sign in**. Never share this token with an agent.
+With Homebrew, open [127.0.0.1:7391](http://127.0.0.1:7391/), paste the contents of `~/.anki/owner.token` into **Owner token** and click **Sign in**. Never share this token with an agent.
 
 [![Anki memory graph and inspector](docs/images/graph.png)](docs/images/graph.png)
 
@@ -94,4 +121,4 @@ Anki checks for missing or outdated search entries and repairs them locally. Thi
 
 [Configure model review](docs/guide.md#background-maintenance) or check its status with `anki maintenance status`.
 
-[User guide](docs/guide.md) · [Deployment](deploy/README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
+[User guide](docs/guide.md) · [Deployment](deploy/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

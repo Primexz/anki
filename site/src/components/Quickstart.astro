@@ -8,6 +8,12 @@ interface Props {
 }
 
 const { repo, homebrewSetup } = Astro.props
+const deploy = `${repo}/blob/master/deploy/README.md`
+const dockerSetup = String.raw`docker run -d --name anki \
+  --restart unless-stopped \
+  -p 127.0.0.1:7391:7391 \
+  -v anki-data:/var/lib/anki \
+  ghcr.io/primexz/anki:v1.0.0`
 const agents = [
   { id: 'codex', label: 'Codex', mcp: 'codex mcp add' },
   { id: 'claude', label: 'Claude Code', mcp: 'claude mcp add --transport stdio --scope user' },
@@ -16,23 +22,24 @@ const agents = [
 <section class="wrap" id="quickstart" aria-labelledby="start-heading">
   <div>
     <h2 id="start-heading">Quickstart</h2>
-    <p>Set up Anki on your machine for a new project.</p>
     <fieldset>
-      <legend>Install with</legend>
+      <legend>Local agent setup</legend>
       <label><input type="radio" name="install" value="brew" checked /> Homebrew</label>
       <label><input type="radio" name="install" value="cargo" /> Cargo</label>
     </fieldset>
     <fieldset>
+      <legend>Server only</legend>
+      <label><input type="radio" name="install" value="docker" /> Docker</label>
+      <label><input type="radio" name="install" value="deb" /> Debian / Ubuntu</label>
+    </fieldset>
+    <fieldset class="local">
       <legend>Connect to</legend>
       {agents.map(({ id, label }) => (
         <label><input type="radio" name="agent" value={id} checked={id === 'codex'} />{label}</label>
       ))}
     </fieldset>
-    <a class="docker" href={`${repo}/blob/master/deploy/README.md#docker`}>
-      Deploy with Docker <Icon name="external" size={15} />
-    </a>
   </div>
-  <div class="steps">
+  <div class="steps local">
     <h3>Install and start the server</h3>
     <div class="brew">
       <Command label="Copy Homebrew setup commands">{homebrewSetup}</Command>
@@ -40,7 +47,7 @@ const agents = [
     </div>
     <div class="cargo">
       <Command label="Copy Cargo setup commands">{`cargo install --locked --git ${repo}.git anki\nanki init && anki serve`}</Command>
-      <p>The Cargo install omits the web UI. To include it, <a href={`${repo}/blob/master/CONTRIBUTING.md#build-from-source`}>build from source</a>.</p>
+      <p>Leave this terminal open. On later starts, run <code>anki serve</code>. The Cargo install omits the web UI. To include it, <a href={`${repo}/blob/master/CONTRIBUTING.md#build-from-source`}>build from source</a>.</p>
     </div>
     <h3>Connect your agent</h3>
     <p><span class="cargo">Open a second terminal. </span>Run these commands in your project root. Only create a token for a trusted agent. It can read and edit all projects.</p>
@@ -56,6 +63,27 @@ const agents = [
     ))}
     <p>Restart your agent, review <code>/hooks</code> and check <code>/mcp</code>. <a href={`${repo}/blob/master/docs/guide.md#agents`}>Agent guide <Icon name="arrow" size={15} /></a></p>
   </div>
+  <div class="steps server">
+    <div class="docker">
+      <h3>Run the Docker image</h3>
+      <Command label="Copy Docker run command">{dockerSetup}</Command>
+      <p>Docker pulls the amd64 or arm64 image and keeps your data in the <code>anki-data</code> volume. <a href={`${deploy}#docker-compose`}>Compose and HTTPS <Icon name="external" size={15} /></a></p>
+      <h3>Check the server</h3>
+      <Command label="Copy Docker status command">docker exec anki anki status</Command>
+      <p>To sign in at <code>127.0.0.1:7391</code>, run <code>docker exec anki cat /var/lib/anki/owner.token</code> in a private terminal.</p>
+    </div>
+    <div class="deb">
+      <h3>Install the systemd service</h3>
+      <p>On Debian 13 or Ubuntu 24.04+, choose a <a href={`${repo}/releases`}>GitHub release</a> with <code>primexz-anki_VERSION_ARCH.deb</code> for amd64 or arm64.</p>
+      <p><a href={`${deploy}#debian-and-ubuntu`}>Verify the signature and checksum, then install with apt <Icon name="arrow" size={15} /></a></p>
+      <h3>Check the server</h3>
+      <Command label="Copy service and listener checks">{`systemctl is-active anki.service
+systemctl show -p MainPID anki.service
+sudo ss -ltnp 'sport = :7391'`}</Command>
+      <p>Before signing in or using the CLI, <a href={`${deploy}#check-the-service`}>check the service</a>. It must be active and its <code>MainPID</code> must match the only listener on <code>127.0.0.1:7391</code>.</p>
+    </div>
+    <p>Keep the owner token private. <a href={`${deploy}#agent-clients`}>Connect an agent separately <Icon name="arrow" size={15} /></a></p>
+  </div>
 </section>
 
 <style>
@@ -66,7 +94,7 @@ const agents = [
     padding-block: 94px;
   }
   p { margin: 14px 0; }
-  fieldset { margin: 25px 0 0; padding: 0; border: 0; display: flex; gap: 8px; }
+  fieldset { margin: 25px 0 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 8px; }
   legend { margin-bottom: 8px; padding: 0; color: var(--muted); font-size: 14px; }
   label {
     position: relative;
@@ -82,8 +110,10 @@ const agents = [
   input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   label:has(:checked) { color: var(--mint); background: #73edc90c; border-color: #73edc98c; }
   label:has(:focus-visible) { outline: 2px solid var(--mint); outline-offset: 3px; }
-  section:has([value="brew"]:checked) .cargo,
-  section:has([value="cargo"]:checked) .brew,
+  section:has([value="brew"]:checked) :is(.cargo, .server),
+  section:has([value="cargo"]:checked) :is(.brew, .server),
+  section:has([value="docker"]:checked) :is(.local, .deb),
+  section:has([value="deb"]:checked) :is(.local, .docker),
   section:has([value="codex"]:checked) .claude,
   section:has([value="claude"]:checked) .codex { display: none; }
   a {
@@ -94,8 +124,7 @@ const agents = [
     font-size: 15px;
   }
   a:hover { text-decoration: underline; text-underline-offset: 4px; }
-  .docker { margin-top: 28px; }
-  .steps { min-width: 0; }
+  .steps { min-width: 0; overflow-wrap: anywhere; }
   h3 { margin-bottom: 14px; font-size: 21px; }
   h3:not(:first-child) { margin-top: 32px; }
   .steps p { font-size: 15px; }

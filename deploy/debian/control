@@ -1,0 +1,14 @@
+Source: primexz-anki
+Section: utils
+Priority: optional
+Maintainer: Primexz <primexz@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), binutils
+Rules-Requires-Root: no
+Homepage: https://github.com/Primexz/anki
+
+Package: primexz-anki
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, adduser, ca-certificates
+Description: persistent memory for coding agents
+ Anki stores and retrieves project knowledge for coding agents. This
+ package includes the command-line client, MCP server and local web service.

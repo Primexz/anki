@@ -42,9 +42,9 @@ External review is off by default. It can change memories across all projects an
 
 Choose a Chat Completions model with JSON object output. Match the HTTPS base URL, model and limits to your provider. Anki appends `/chat/completions`.
 
-Edit `~/.anki/config.toml` on the server. If the file is missing on a Homebrew install, run `brew services stop primexz/tap/anki` and then `anki init` to generate it.
+Edit the server’s `~/.anki/config.toml`. For the [Debian or Ubuntu service](../deploy/README.md#check-the-service), edit `/var/lib/anki/config.toml` as `primexz-anki`. If the file is missing on a Homebrew install, run `brew services stop primexz/tap/anki` and then `anki init` to generate it.
 
-The file stores `api_key` in plaintext. If you created it manually, ensure it has no hard links and run `chmod 600 ~/.anki/config.toml` before adding the key.
+The file stores `api_key` in plaintext. If you created it manually, ensure it has no hard links and set its permissions to `0600` before adding the key.
 
 ```toml
 [maintenance]

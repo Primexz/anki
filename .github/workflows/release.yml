@@ -71,11 +71,14 @@ jobs:
           npm ci
           npm run build
           test -s dist/index.html
-      - name: Prepare Linux inference dependencies
-        if: runner.os == 'Linux' && env.ANKI_SEMANTIC == 'true'
+      - name: Prepare Linux packaging and inference dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libssl-dev pkg-config
+          sudo apt-get install -y build-essential debhelper dpkg-dev binutils
+          if [[ "$ANKI_SEMANTIC" == true ]]; then
+            sudo apt-get install -y clang cmake libssl-dev pkg-config
+          fi
       - name: Build, smoke test and archive the native executable
         run: |
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
@@ -85,8 +88,9 @@ jobs:
             cargo build --locked --release --bin anki --no-default-features
           fi
           base="anki-$GITHUB_REF_NAME-$TARGET"
-          stage="$(mktemp -d)"
-          mkdir "$stage/$base"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/$base"
+          mkdir "$RUNNER_TEMP/artifacts"
           test -s LICENSE
           test -s web/dist/THIRD-PARTY-NOTICES.txt
           cp target/release/anki LICENSE web/dist/THIRD-PARTY-NOTICES.txt "$stage/$base/"
@@ -117,11 +121,21 @@ jobs:
                       assert response.read() == asset.read_bytes(), name
               print(f"Verified {len(assets)} embedded web files")
           PY
-          tar -czf "$base.tar.gz" -C "$stage" "$base"
+          tar -czf "$RUNNER_TEMP/artifacts/$base.tar.gz" -C "$stage" "$base"
+      - name: Package and test the smoke-tested Linux executable
+        if: runner.os == 'Linux'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          stage="$RUNNER_TEMP/stage/anki-$GITHUB_REF_NAME-$TARGET"
+          out="$RUNNER_TEMP/artifacts"
+          bash deploy/debian/build.sh "$version" "$stage/anki" "$stage/THIRD-PARTY-NOTICES.txt" "$out"
+          deb="$out/primexz-anki_${version}_$(dpkg --print-architecture).deb"
+          test -s "$deb"
+          bash tests/debian.sh "$deb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: binary-${{ matrix.target }}
-          path: anki-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+          path: ${{ runner.temp }}/artifacts/
           if-no-files-found: error
 
   images:
@@ -185,6 +199,15 @@ jobs:
           pattern: binary-*
           merge-multiple: true
           path: release
+      - name: Require and checksum exactly three archives and both Debian packages
+        working-directory: release
+        run: |
+          shopt -s dotglob nullglob
+          files=(*)
+          test "${#files[@]}" -eq 5
+          sha256sum "anki-$GITHUB_REF_NAME-aarch64-apple-darwin.tar.gz" \
+            anki-"$GITHUB_REF_NAME"-{aarch64,x86_64}-unknown-linux-gnu.tar.gz \
+            "primexz-anki_${GITHUB_REF_NAME#v}_"{amd64,arm64}.deb > SHA256SUMS
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: digest-*
@@ -214,13 +237,11 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "$IMAGE@$digest" > release/image.txt
           cosign sign --yes "$IMAGE@$digest"
-      - name: Sign checksums covering archives, SBOM and image reference
+      - name: Sign checksums covering archives, Debian packages and release metadata
         working-directory: release
         run: |
-          test "$(find . -name '*.tar.gz' | wc -l)" -eq 3
-          sha256sum "anki-$GITHUB_REF_NAME-aarch64-apple-darwin.tar.gz" \
-            anki-"$GITHUB_REF_NAME"-{aarch64,x86_64}-unknown-linux-gnu.tar.gz \
-            dependencies.spdx.json build.json image.txt > SHA256SUMS
+          sha256sum dependencies.spdx.json build.json image.txt >> SHA256SUMS
+          sha256sum --check SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: Publish the verified tag
         working-directory: release
@@ -229,4 +250,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             "anki-$GITHUB_REF_NAME-"*.tar.gz \
+            "primexz-anki_${GITHUB_REF_NAME#v}_"{amd64,arm64}.deb \
             dependencies.spdx.json build.json image.txt SHA256SUMS SHA256SUMS.sigstore.json

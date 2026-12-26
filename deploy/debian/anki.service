@@ -1,0 +1,29 @@
+[Unit]
+Description=Anki memory service for coding agents
+After=network.target
+
+[Service]
+Type=exec
+User=primexz-anki
+Group=primexz-anki
+ReadWritePaths=/var/lib/anki
+WorkingDirectory=/var/lib/anki
+Environment=ANKI_HOME=/var/lib/anki
+UMask=0077
+ExecStartPre=/bin/sh -ec 'test -e config.toml || exec /usr/bin/primexz-anki init'
+ExecStart=/usr/bin/primexz-anki serve
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

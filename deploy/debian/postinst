@@ -1,0 +1,40 @@
+#!/bin/sh
+set -e
+
+user=primexz-anki
+state=/var/lib/anki
+
+refuse() {
+    echo "$user: refusing to adopt $1" >&2
+    exit 1
+}
+
+[ ! -L "$state" ] || refuse "$state symlink"
+if ! getent passwd "$user" >/dev/null; then
+    # Check before adduser could recycle the UID of an orphaned directory.
+    [ ! -e "$state" ] || refuse "$state without its service account"
+    if getent group "$user" >/dev/null; then
+        refuse "existing group $user"
+    fi
+    adduser --quiet --system --group --no-create-home --home "$state" \
+        --shell /usr/sbin/nologin "$user"
+fi
+
+uid=$(id -u "$user")
+gid=$(id -g "$user")
+if [ "$uid" -eq 0 ] || [ "$uid" -ge 1000 ] ||
+   [ "$gid" -eq 0 ] || [ "$gid" -ge 1000 ] ||
+   [ "$(id -Gn "$user")" != "$user" ] ||
+   [ "$(getent passwd "$user" | cut -d: -f6,7)" != "$state:/usr/sbin/nologin" ]; then
+    refuse "incompatible account $user"
+fi
+
+if [ -e "$state" ]; then
+    [ -d "$state" ] && [ "$(stat -c %u:%g "$state")" = "$uid:$gid" ] ||
+        refuse "incompatible state at $state"
+    chmod 0700 "$state"
+else
+    install -d -o "$user" -g "$user" -m 0700 "$state"
+fi
+
+#DEBHELPER#

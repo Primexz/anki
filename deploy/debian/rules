@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+# Ship the exact executable that passed the upstream smoke test.
+override_dh_dwz override_dh_strip:
+
+override_dh_compress:
+	dh_compress -XTHIRD-PARTY-NOTICES.txt
