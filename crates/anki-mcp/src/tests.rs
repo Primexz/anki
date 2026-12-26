@@ -150,6 +150,90 @@ fn search_preserves_the_final_hit_and_explanation_when_the_wrapper_overflows() {
 }
 
 #[test]
+fn scoped_search_shares_encoded_space_and_counts_the_final_json() {
+    let long = "文📖\n\"\\\u{1}".repeat(120);
+    let response = json!({
+        "results":[
+            {"id":"a","revision":1,"snippet":long},
+            {"id":"b","revision":2,"snippet":long,"checkout":"changed"},
+            {"id":"c","revision":3,"snippet":"short"}
+        ],
+        "budget":{"requested":2600,"used":2000,"estimated":true}
+    });
+    for budget in [128, 300, 2000, 100_000] {
+        let out = output::scoped_search(response.clone(), "", 3, 3 * budget).unwrap();
+        let text = out.to_string();
+        assert!(text.len() <= 3 * budget);
+        assert_eq!(out["budget"]["requested"], budget);
+        assert_eq!(out["budget"]["used"], text.len().div_ceil(3));
+        assert_eq!(out["budget"]["estimated"], true);
+        assert_eq!(out["has_more"], false);
+        assert_eq!(out["truncated"], budget < 2000);
+        let rows = &out["results"];
+        assert_eq!(rows[0]["id"], "a");
+        assert_eq!(rows[1]["id"], "b");
+        assert_eq!(rows[1]["checkout"], "changed");
+        assert_eq!(rows[2], response["results"][2]);
+        for i in 0..2 {
+            let snippet = rows[i]["snippet"].as_str().unwrap();
+            assert!(long.starts_with(snippet) && snippet.len() >= 24);
+        }
+        if budget >= 2000 {
+            assert_eq!(rows, &response["results"]);
+        }
+    }
+}
+
+#[test]
+fn scoped_search_keeps_late_matches_in_tight_escaped_windows() {
+    let hit = |id: &str, snippet: String| {
+        json!({
+            "id":id.repeat(40),"revision":1,"title":"Style",
+            "checkout":"changed","snippet":snippet
+        })
+    };
+    let response = json!({"results":[
+        hit("a", format!("{}Needle📖{}", "文\n\"\\".repeat(60), "\u{1}".repeat(30))),
+        hit("b", format!("{}Needle📖", "\u{1}".repeat(80)))
+    ]});
+    for query in ["needle📖", "absent needle📖"] {
+        let out = output::scoped_search(response.clone(), query, 2, 384).unwrap();
+        assert!(out.to_string().len() <= 384);
+        assert_eq!(out["budget"]["used"], out.to_string().len().div_ceil(3));
+        assert_eq!(out["has_more"], false);
+        assert_eq!(out["truncated"], true);
+        for i in 0..2 {
+            assert_eq!(out["results"][i]["id"], response["results"][i]["id"]);
+            assert_eq!(out["results"][i]["checkout"], "changed");
+            let window = out["results"][i]["snippet"].as_str().unwrap();
+            assert!(
+                response["results"][i]["snippet"]
+                    .as_str()
+                    .unwrap()
+                    .contains(window)
+            );
+            assert!(window.contains("Needle📖"), "{window:?}");
+        }
+    }
+}
+
+#[test]
+fn scoped_search_reports_omitted_hits_and_preserves_server_flags() {
+    let row = json!({"id":"a","revision":1,"title":"x".repeat(150),"snippet":"abc"});
+    let mut response = json!({"results":[row,row]});
+    let out = output::scoped_search(response.clone(), "", 2, 384).unwrap();
+    assert_eq!(out["results"], json!([row]));
+    assert_eq!(out["has_more"], true);
+    assert_eq!(out["truncated"], true);
+    response["has_more"] = json!(true);
+    response["truncated"] = json!(true);
+    let out = output::scoped_search(response.clone(), "", 2, 6000).unwrap();
+    assert_eq!(out["results"], response["results"]);
+    assert_eq!(out["has_more"], true);
+    assert_eq!(out["truncated"], true);
+}
+
+#[test]
 fn compact_hit_keeps_checkout_and_id_under_the_minimum_budget() {
     let response = json!({
         "results":[{"id":"a","revision":7,"title":"Title".repeat(60),
@@ -392,14 +476,14 @@ async fn rpc(enabled: bool) {
     assert_eq!(semantic["type"], json!(["boolean", "null"]));
     if !enabled {
         for (i, args, budget, limit) in [
-            (0, json!({"query":"abc"}), 3800, 75),
+            (0, json!({"query":"abc"}), 5800, 75),
             (
                 1,
                 json!({"query":"abc","budget":100000,"limit":100}),
                 100000,
                 100,
             ),
-            (2, json!({"query":"abc","budget":128,"limit":1}), 128, 1),
+            (2, json!({"query":"abc","budget":128,"limit":1}), 328, 1),
         ] {
             send!(
                 json!({"jsonrpc":"2.0","id":400+i,"method":"tools/call","params":{"name":"anki_search","arguments":args}})
@@ -566,7 +650,7 @@ async fn rpc(enabled: bool) {
         }
         if name=="anki_search" {
             assert_eq!(body["project"],"prj_a");
-            assert_eq!(body["budget"],2000);
+            assert_eq!(body["budget"],4000);
             assert_eq!(body["limit"],10);
             assert_eq!(body["semantic"],args["semantic"]!=false);
         }

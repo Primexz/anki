@@ -282,7 +282,8 @@ class GitFreshness(MaintenanceCase):
         hit = self.search()[row["id"]]
         self.assertNotIn("checkout", hit)
         first, retry = [body for path, body, _ in self.requests if path == "/search"]
-        self.assertEqual(first, {**retry, "include_references": True})
+        self.assertEqual(retry["budget"], 2000)
+        self.assertEqual(first, {**retry, "budget": 4000, "include_references": True})
         self.assertEqual(retry["project_name"], "Ledger")
         self.assertNotIn("checkout", self.search(all_projects=True)[row["id"]])
 

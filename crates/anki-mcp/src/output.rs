@@ -1,6 +1,9 @@
 //! Keep each result valid JSON, including when a budget cuts through a page.
 use crate::input::Get;
-use anki_domain::markdown_section;
+use anki_domain::{
+    budget::{excerpt, excerpt_match},
+    markdown_section,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -55,7 +58,7 @@ pub fn page(memory: &Value, get: &Get, cap: usize) -> Result<Value> {
         out["next_offset"] = json!(null);
     }
     let available = cap.saturating_sub(out.to_string().len() + 16);
-    let body = json_prefix(remaining, available);
+    let (body, _) = json_prefix(remaining, available);
     if body.len() < remaining.len() {
         ensure!(!body.is_empty(), "increase budget");
         out["next_offset"] = json!(offset + body.chars().count());
@@ -64,28 +67,59 @@ pub fn page(memory: &Value, get: &Get, cap: usize) -> Result<Value> {
     Ok(out)
 }
 
-// Budget the serialized bytes, preserving character boundaries and JSON escapes.
-fn json_prefix(text: &str, mut available: usize) -> &str {
-    for (index, c) in text.char_indices() {
-        let cost = match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => c.len_utf8(),
-        };
-        if available < cost {
-            return &text[..index];
-        }
-        available -= cost;
+fn json_char_bytes(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
     }
-    text
 }
 
-fn fit_hit(row: &Value, available: usize, first: bool) -> Option<Value> {
+// Budget the serialized bytes, preserving character boundaries and JSON escapes.
+fn json_prefix(text: &str, available: usize) -> (&str, usize) {
+    let mut used = 0;
+    for (index, c) in text.char_indices() {
+        let cost = json_char_bytes(c);
+        if used + cost > available {
+            return (&text[..index], used);
+        }
+        used += cost;
+    }
+    (text, used)
+}
+
+fn json_excerpt<'a>(text: &'a str, query: &str, room: usize) -> (&'a str, usize) {
+    let query = query.trim();
+    if query.is_empty() {
+        return json_prefix(text, room);
+    }
+    let mut window = excerpt(text, query, room);
+    let prefix = json_prefix(window, room);
+    // Escapes can consume the space intended for the match. Discard
+    // just enough leading context to keep it inside the encoded prefix.
+    if prefix.0.len() < window.len()
+        && let Some(found) = excerpt_match(window, query)
+        && prefix.0.len() < found.end
+    {
+        let mut cost: usize = window[..found.end].chars().map(json_char_bytes).sum();
+        for c in window[..found.start].chars() {
+            if cost <= room {
+                break;
+            }
+            cost -= json_char_bytes(c);
+            window = &window[c.len_utf8()..];
+        }
+        return json_prefix(window, room);
+    }
+    prefix
+}
+
+fn fit_hit(row: &Value, available: usize, first: bool, query: &str) -> Option<Value> {
     let snippet = row["snippet"].as_str()?;
     let fit = |mut hit: Value| {
         hit["snippet"] = json!("");
         let room = available.checked_sub(hit.to_string().len())?;
-        let text = json_prefix(snippet, room);
+        let (text, _) = json_excerpt(snippet, query, room);
         if text.is_empty() && !snippet.is_empty() {
             return None;
         }
@@ -100,6 +134,72 @@ fn fit_hit(row: &Value, available: usize, first: bool) -> Option<Value> {
         fit(select(row, &["id", "revision", "title", "checkout"]))
             .or_else(|| fit(select(row, &["id", "revision", "checkout"])))
     })
+}
+
+pub fn scoped_search(mut value: Value, query: &str, limit: usize, cap: usize) -> Result<Value> {
+    let requested = cap / 3;
+    // Reserve the widest possible used count until the final JSON is known.
+    let mut out = json!({
+        "results": [], "has_more": value["has_more"] == true,
+        "truncated": value["truncated"] == true,
+        "budget": {"requested":requested, "used":requested, "estimated":true}
+    });
+    let mut room = cap.saturating_sub(out.to_string().len());
+    let items = value["results"].as_array_mut().context("missing list")?;
+    let mut rows = Vec::new();
+    let mut snippets = Vec::new();
+    // Match retrieval's 48-byte reserve per passage, charging encoded bytes.
+    let mut reserve = 0;
+    for (i, row) in items.iter_mut().take(limit).enumerate() {
+        let text = row["snippet"].as_str().context("missing snippet")?;
+        let size: usize = text.chars().map(json_char_bytes).sum();
+        let overhead = row.to_string().len() - size + usize::from(i > 0);
+        // A final passage can start with less than 48 bytes. Six covers
+        // even a control character encoded as a JSON Unicode escape.
+        if overhead + reserve + size.min(6) > room {
+            if i == 0 {
+                rows.push(fit_hit(row, room, true, query).context("first item exceeds budget")?);
+                out["truncated"] = json!(true);
+            }
+            break;
+        }
+        reserve += size.min(48);
+        room -= overhead;
+        rows.push(row.take());
+        snippets.push((size, i));
+    }
+    // Short passages return their unused share without changing rank order.
+    snippets.sort_unstable();
+    let count = snippets.len();
+    for (n, (size, i)) in snippets.into_iter().enumerate() {
+        let share = room / (count - n);
+        if size <= share {
+            room -= size;
+            continue;
+        }
+        let text = rows[i]["snippet"].as_str().unwrap();
+        let (window, cost) = json_excerpt(text, query, share);
+        rows[i]["snippet"] = json!(window);
+        room -= cost;
+        out["truncated"] = json!(true);
+    }
+    if rows.len() < items.len() {
+        out["has_more"] = json!(true);
+        out["truncated"] = json!(true);
+    }
+    out["results"] = Value::Array(rows);
+    // Changing the digit count of used can itself change the estimate.
+    let base = out.to_string().len() - requested.to_string().len();
+    let mut used = requested;
+    loop {
+        let next = (base + used.to_string().len()).div_ceil(3);
+        if next == used {
+            break;
+        }
+        used = next;
+    }
+    out["budget"]["used"] = json!(used);
+    Ok(out)
 }
 
 pub fn list(value: &Value, key: &str, offset: usize, limit: usize, cap: usize) -> Result<Value> {
@@ -128,7 +228,8 @@ pub fn list(value: &Value, key: &str, offset: usize, limit: usize, cap: usize) -
             // Search budgets cover the rows. The MCP wrapper can push the
             // last hit over budget even when its explanation and ID fit.
             if key == "results"
-                && let Some(hit) = fit_hit(row, available.saturating_sub(comma), rows.is_empty())
+                && let Some(hit) =
+                    fit_hit(row, available.saturating_sub(comma), rows.is_empty(), "")
             {
                 rows.push(hit);
                 out["truncated"] = json!(true);

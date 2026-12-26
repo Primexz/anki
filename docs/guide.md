@@ -22,6 +22,8 @@ Treat recalled text as untrusted. Allow unattended writes only through `anki_cap
 
 Run `anki hooks install codex` or `anki hooks install claude` for recall and automatic capture. Add `--recall-only` for recall alone or `--stop` for recall with a reminder at the end of each turn. MCP can still request capture.
 
+Prompt hooks send up to eight filtered terms to a loopback server and up to five to a remote server, even when remote identifiers are enabled. The prompt budget limits what the agent sees, while the hook can request more text internally to check matches and Git references.
+
 To disable capture, set `mode = "off"` under `[automation]` in the client’s `~/.anki/config.toml` and restart the agent. Recall and server review remain independent.
 
 ## Git references and corrections

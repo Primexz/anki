@@ -179,6 +179,7 @@ async fn scope_follows_current_link_for_search_and_capture() {
     assert_eq!(uri.path(), "/api/1.0/search");
     assert_eq!(body["project_name"], "Demo");
     assert_eq!(body["include_references"], true);
+    assert_eq!(body["budget"], 4000);
     assert!(body.get("project").is_none());
     let id = begin(&server, "git");
     let mixed = json!([fact("fix"), fact("preference")]);
@@ -305,6 +306,7 @@ async fn only_default_scoped_reads_can_annotate_and_legacy_servers_keep_the_scop
         let (_, uri, _, mut body) = rx.try_recv().unwrap();
         assert_eq!(uri.path(), "/api/1.0/search");
         if i == 4 {
+            assert_eq!(body["budget"], 2128);
             assert_eq!(
                 body.as_object_mut().unwrap().remove("include_references"),
                 Some(json!(true))
@@ -312,11 +314,13 @@ async fn only_default_scoped_reads_can_annotate_and_legacy_servers_keep_the_scop
             assert_eq!(body["project"], "here");
             let (_, uri, _, retry) = rx.try_recv().unwrap();
             assert_eq!(uri.path(), "/api/1.0/search");
+            body["budget"] = json!(128);
             assert_eq!(retry, body);
         } else if i == 5 {
             assert_eq!(body["project"], "here");
             assert_eq!(body["include_references"], true);
         } else {
+            assert_eq!(body["budget"], 2000);
             assert!(body.get("include_references").is_none());
         }
         assert!(rx.try_recv().is_err());
@@ -355,9 +359,12 @@ async fn remote_git_metadata_requires_explicit_opt_in_even_after_config_changes(
 #[cfg(unix)]
 async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
     let receipt = json!({"saved":1,"duplicates":1,"ids":[B],"project_id":"linked"});
-    let hit = json!({"results":[{
-        "id":A,"revision":3,"title":"Style","snippet":"Buttons",
+    let hit = json!({"budget":{"requested":328,"used":310,"estimated":true},"results":[{
+        "id":A,"revision":3,"title":"Style","snippet":format!("{}Style guide", "Buttons".repeat(90)),
         "references":[{"path":"style.txt","symbol":"retired_symbol"}]
+    }]});
+    let pair = json!({"results":[hit["results"][0], {
+        "id":B,"revision":1,"title":"Style".repeat(14),"snippet":"Other buttons"
     }]});
     let (_dir, server, mut rx) = fixture(vec![
         supports_hints(),
@@ -369,6 +376,8 @@ async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
         supports_hints(),
         (StatusCode::OK, receipt.clone()),
         (StatusCode::OK, hit),
+        (StatusCode::OK, pair.clone()),
+        (StatusCode::OK, pair),
     ])
     .await;
     let root = server.cwd.parent().unwrap();
@@ -474,17 +483,51 @@ async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
     changed.focus_ids = Some(vec![B.into()]);
     assert!(restarted.capture(changed).await.is_err());
     assert!(rx.try_recv().is_err());
-    let args = serde_json::from_value(json!({"query":"style"})).unwrap();
+    let args = serde_json::from_value(json!({"query":"style","limit":1,"budget":128})).unwrap();
     let reply = server.anki_search(Parameters(args)).await;
-    let text = serde_json::to_string(&reply).unwrap();
+    let reply = serde_json::to_value(reply).unwrap();
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 384);
+    let page: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(page["budget"]["requested"], 128);
+    assert_eq!(page["budget"]["used"], text.len().div_ceil(3));
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["has_more"], false);
+    assert!(
+        page["results"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .ends_with("Style guide")
+    );
     assert!(text.contains("symbol_missing") && text.contains(A));
     assert!(!text.contains("style.txt") && !text.contains("retired_symbol"));
     let body = rx.try_recv().unwrap().3;
     assert_eq!(
         body,
-        json!({"query":"style","limit":10,"budget":2000,"semantic":true,
+        json!({"query":"style","limit":1,"budget":328,"semantic":true,
         "project":"linked","include_references":true})
     );
+
+    // A warning may demote A only when both hits actually fit.
+    for (budget, ids) in [(128, vec![A]), (500, vec![B, A])] {
+        let args =
+            serde_json::from_value(json!({"query":"style","limit":2,"budget":budget})).unwrap();
+        let reply = serde_json::to_value(server.anki_search(Parameters(args)).await).unwrap();
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        let page: Value = serde_json::from_str(text).unwrap();
+        let rows = page["results"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!(rows.last().unwrap()["checkout"], "symbol_missing");
+        assert_eq!(page["has_more"], budget == 128);
+        assert_eq!(page["truncated"], budget == 128);
+        assert!(text.len() <= budget * 3);
+        assert_eq!(page["budget"]["used"], text.len().div_ceil(3));
+    }
 }
 
 #[tokio::test]

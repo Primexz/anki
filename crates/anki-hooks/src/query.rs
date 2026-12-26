@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 const TERMS: &str = "api auth authentication authorization axios axum backup build cache cargo ci cli code compiler config database debug deploy docker encryption error frontend git github graphql grpc hooks html http javascript json kubernetes linux logging migrations migration mcp memory oauth performance postgres postgresql python react redis refactor release rest rust schema search server session sql sqlite sqlx storage swift test tests testing timeout tokio typescript ui vue wasm web websocket";
+const LOCAL_SHORT: &str = "bash bind data diff disk docs edit hash hook host init link logs main node page path port pull push repo tabs task text tool tree type unix urls view yaml zoom";
 const STOP: &str = "about above again also another answer anything are below build can change check code come continue could current done explain file files find first from give good great hello help here how implement into issue just know last like look make more need next now okay only other please problem project read really remember repeat reply repository review same should show some start still take tell thank thanks that the them then there these they thing this those through time today update want what when where which while with work would write your yours";
 
 fn identifier(word: &str) -> bool {
@@ -49,7 +50,20 @@ fn sensitive(word: &str) -> bool {
         )
 }
 
-pub fn topics(prompt: &str, identifiers: bool) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Loopback,
+    Remote,
+    RemoteWithIdentifiers,
+}
+
+impl Scope {
+    pub fn allows_identifiers(self) -> bool {
+        self != Self::Remote
+    }
+}
+
+pub fn topics(prompt: &str, scope: Scope) -> Option<String> {
     if prompt.len() > 8192
         || prompt.trim().starts_with('/')
         || anki_domain::check_secrets(prompt).is_err()
@@ -82,7 +96,7 @@ pub fn topics(prompt: &str, identifiers: bool) -> Option<String> {
         }
         if TERMS.split_whitespace().any(|w| w == lower) {
             terms.insert((1, lower));
-        } else if identifiers {
+        } else if scope.allows_identifiers() {
             if word
                 .split(['.', '_', ':'])
                 .any(|s| s.len() > 18 || s.bytes().filter(u8::is_ascii_uppercase).count() > 4)
@@ -91,12 +105,19 @@ pub fn topics(prompt: &str, identifiers: bool) -> Option<String> {
             }
             if identifier(word) {
                 terms.insert((0, word.to_owned()));
-            } else if word.len() >= 5 && word.chars().all(|c| c.is_ascii_alphabetic()) {
+            } else if (word.len() >= 5 && word.chars().all(|c| c.is_ascii_alphabetic()))
+                || (scope == Scope::Loopback && LOCAL_SHORT.split_whitespace().any(|w| w == lower))
+            {
                 terms.insert((2, lower));
             }
         }
     }
-    let count = prompt.split_whitespace().count().saturating_sub(1).min(5);
+    let limit = if scope == Scope::Loopback { 8 } else { 5 };
+    let count = prompt
+        .split_whitespace()
+        .count()
+        .saturating_sub(1)
+        .min(limit);
     let query = terms
         .into_iter()
         .take(count)
@@ -180,15 +201,16 @@ fn relevant(query: &str, title: &str, snippet: &str, explanation: &Value, score:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Scope::{Loopback, Remote, RemoteWithIdentifiers};
     use serde_json::json;
 
     #[test]
     fn local_topics_and_remote_minimization() {
         let prompt = "Please debug auth.refresh_token in Nightingale";
-        let local = topics(prompt, true).unwrap();
+        let local = topics(prompt, Loopback).unwrap();
         assert!(local.contains("auth.refresh_token") && local.contains("nightingale"));
-        assert_eq!(topics(prompt, false).unwrap(), "debug");
-        assert!(topics("Check auth.refresh_token", false).is_none());
+        assert_eq!(topics(prompt, Remote).unwrap(), "debug");
+        assert!(topics("Check auth.refresh_token", Remote).is_none());
         for prompt in [
             "thanks",
             "please continue",
@@ -204,13 +226,13 @@ mod tests {
             "debug ghp_notarealtoken",
             "lookup rust jane@example.org",
         ] {
-            assert!(topics(prompt, true).is_none(), "{prompt}");
+            assert!(topics(prompt, Loopback).is_none(), "{prompt}");
         }
         assert_eq!(
-            topics("Explain the previous migration", true).as_deref(),
+            topics("Explain the previous migration", Loopback).as_deref(),
             Some("migration previous")
         );
-        for local in [true, false] {
+        for scope in [Loopback, Remote, RemoteWithIdentifiers] {
             for label in [
                 "passcode",
                 "Pass-Code",
@@ -218,10 +240,35 @@ mod tests {
                 "pass code",
                 "PaSs  \t\nCoDe",
             ] {
-                assert!(topics(&format!("debug {label}: Blueberry"), local).is_none());
+                assert!(topics(&format!("debug {label}: Blueberry"), scope).is_none());
             }
-            assert!(topics("Debug why tests pass with this code", local).is_some());
-            assert!(topics("Tests pass. Code review for cache", local).is_some());
+            assert!(topics("Debug why tests pass with this code", scope).is_some());
+            assert!(topics("Tests pass. Code review for cache", scope).is_some());
+        }
+    }
+
+    #[test]
+    fn only_loopback_expands_sorted_topics() {
+        assert_eq!(topics("Please REPO zero", Loopback).unwrap(), "repo");
+        assert_eq!(topics("diff repo", Loopback).unwrap(), "diff");
+        let prompt = "Please src.rs redis cache path diff repo logs zero zebra bravo parser kernel";
+        assert_eq!(
+            topics(prompt, Loopback).unwrap(),
+            "src.rs cache redis bravo diff kernel logs parser"
+        );
+        assert_eq!(
+            topics(prompt, RemoteWithIdentifiers).unwrap(),
+            "src.rs cache redis bravo kernel"
+        );
+        assert_eq!(topics(prompt, Remote).unwrap(), "cache redis");
+        let words = "auth cache cargo debug git redis rust sql";
+        for scope in [Loopback, Remote, RemoteWithIdentifiers] {
+            let count = if scope == Loopback { 7 } else { 5 };
+            assert_eq!(
+                topics(words, scope).unwrap().split_whitespace().count(),
+                count
+            );
+            assert!(topics(&format!("{words} test pass code: Blueberry"), scope).is_none());
         }
     }
 
@@ -252,10 +299,10 @@ mod tests {
     #[test]
     fn exact_title_stands_alone_without_lexical_postings() {
         let prompt = "Please check Cache timeout";
-        let query = topics(prompt, true).unwrap();
+        let query = topics(prompt, Loopback).unwrap();
         assert_eq!(query, "cache timeout");
         assert_ne!(
-            topics("Cache timeout", true).as_deref(),
+            topics("Cache timeout", Loopback).as_deref(),
             Some("cache timeout")
         );
         let exact = json!({"importance":"pinned","exact_title":{"rank":1,"rrf":4.0/61.0}});

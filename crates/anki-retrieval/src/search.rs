@@ -2,7 +2,7 @@ pub(crate) mod types;
 mod vectors;
 
 use anki_domain::budget::{
-    DEFAULT_SEARCH_BUDGET, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_TOKEN_BUDGET,
+    DEFAULT_SEARCH_BUDGET, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_TOKEN_BUDGET, excerpt,
 };
 use anyhow::{Result, ensure};
 use futures_util::TryStreamExt;
@@ -453,21 +453,6 @@ async fn render(
         has_more: more,
         truncated: truncated || more,
     })
-}
-
-fn excerpt<'a>(passage: &'a str, query: &str, bytes: usize) -> &'a str {
-    if passage.len() <= bytes {
-        return passage;
-    }
-    let lower = passage.to_ascii_lowercase();
-    let q = query.trim().to_ascii_lowercase();
-    let pos = lower
-        .find(&q)
-        .or_else(|| q.split_whitespace().filter_map(|s| lower.find(s)).min())
-        .unwrap_or(0);
-    let start =
-        passage.ceil_char_boundary(pos.saturating_sub(bytes / 4).min(passage.len() - bytes));
-    &passage[start..passage.floor_char_boundary((start + bytes).min(passage.len()))]
 }
 
 // A rare project or source should never force a lookup in memories for

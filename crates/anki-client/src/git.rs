@@ -301,9 +301,15 @@ impl Check {
     }
 }
 
-/// Strip server evidence before any fallible checkout work. Keep the original
-/// score for hook relevance thresholds and preserve every hit.
+/// Annotate and rank the entire response, preserving original scores for hooks.
 pub fn annotate(cwd: &Path, response: &mut Value, deadline: Instant) {
+    annotate_in_order(cwd, response, deadline);
+    rerank(response);
+}
+
+/// Strip server evidence before any fallible checkout work. Keep server order
+/// until the caller has selected the hits it can display.
+pub fn annotate_in_order(cwd: &Path, response: &mut Value, deadline: Instant) {
     let Some(hits) = response.get_mut("results").and_then(Value::as_array_mut) else {
         return;
     };
@@ -356,6 +362,13 @@ pub fn annotate(cwd: &Path, response: &mut Value, deadline: Instant) {
             .unwrap_or(State::Unknown);
         hits[i]["checkout"] = json!(state.name());
     }
+}
+
+/// Apply checkout preferences only among the supplied, locally annotated hits.
+pub fn rerank(response: &mut Value) {
+    let Some(hits) = response.get_mut("results").and_then(Value::as_array_mut) else {
+        return;
+    };
     // A small preference among nearby results, never a filter. With no
     // scores, shift a hit by at most one place in the original order.
     let weight = |hit: &Value| match hit.get("checkout").and_then(Value::as_str) {

@@ -150,38 +150,46 @@ impl Anki {
         Ok(body)
     }
 
-    async fn search(&self, mut body: Value) -> Result<Value> {
-        let mut check = body["include_references"] == true;
+    async fn search(&self, mut body: Value, limit: usize, cap: usize) -> Result<Value> {
         let send = |body| self.client.request("POST", "/search", Some(body), None);
-        let mut response = match send(body.clone()).await {
-            // Older servers reject unknown fields. Keep the original scope and filters.
-            Err(err)
-                if check
-                    && err
+        if body["include_references"] == true {
+            // The server attaches references only after budgeting the snippets.
+            let mut scoped = body.clone();
+            let extra = (200 * limit).min(2_000);
+            scoped["budget"] = json!((cap / 3 + extra).min(anki_domain::MAX_TOKEN_BUDGET));
+            match send(scoped).await {
+                Ok(mut response) => {
+                    anki_client::git::annotate_in_order(
+                        &self.cwd,
+                        &mut response,
+                        Instant::now() + Duration::from_millis(200),
+                    );
+                    let query = body["query"].as_str().unwrap_or_default();
+                    let mut page = output::scoped_search(response, query, limit, cap)?;
+                    // A checkout warning must never push a hit off the page.
+                    anki_client::git::rerank(&mut page);
+                    return Ok(page);
+                }
+                // Retry older servers with the original budget, scope and filters.
+                Err(err)
+                    if err
                         .downcast_ref::<anki_client::ApiError>()
                         .is_some_and(|e| e.code == "invalid_request") =>
-            {
-                check = false;
-                body.as_object_mut().unwrap().remove("include_references");
-                send(body).await?
+                {
+                    body.as_object_mut().unwrap().remove("include_references");
+                }
+                Err(err) => return Err(err),
             }
-            result => result?,
-        };
-        // Only local checks can supply checkout evidence. Never pass through
-        // unsolicited references, even on unscoped or legacy responses.
-        if check {
-            anki_client::git::annotate(
-                &self.cwd,
-                &mut response,
-                Instant::now() + Duration::from_millis(200),
-            );
-        } else if let Some(rows) = response.get_mut("results").and_then(Value::as_array_mut) {
+        }
+        // Never pass through unsolicited references or checkout evidence.
+        let mut response = send(body).await?;
+        if let Some(rows) = response.get_mut("results").and_then(Value::as_array_mut) {
             for hit in rows.iter_mut().filter_map(Value::as_object_mut) {
                 hit.remove("checkout");
                 hit.remove("references");
             }
         }
-        Ok(response)
+        output::list(&response, "results", 0, limit, cap)
     }
 
     #[tool(
@@ -199,8 +207,7 @@ impl Anki {
                 args.limit = Some(limit);
                 args.budget = Some(cap / 3);
                 args.semantic.get_or_insert(true);
-                let result = self.search(self.search_body(args)?).await?;
-                output::list(&result, "results", 0, limit, cap)
+                self.search(self.search_body(args)?, limit, cap).await
             }
             .await,
             cap,

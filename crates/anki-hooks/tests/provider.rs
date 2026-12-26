@@ -225,7 +225,7 @@ fn events(home: &Path) {
                     .to_string()
                     .contains(input["prompt"].as_str().unwrap())
             );
-            let context_budget = if input == &prompt {
+            let expected = if input == &prompt {
                 assert!(
                     value["query"]
                         .as_str()
@@ -233,21 +233,22 @@ fn events(home: &Path) {
                         .contains("auth.refresh_token")
                 );
                 assert!(!value.to_string().contains("Please"));
-                500
+                3000
             } else if input == &exact_prompt {
                 assert_eq!(value["query"], "cache timeout");
-                200
+                3000
             } else {
                 assert_eq!(value["startup"], true);
                 assert_eq!(value["query"], "");
                 if input["source"] == "compact" {
-                    200
+                    200 + 512
                 } else {
-                    1000
+                    1000 + 512
                 }
             };
             let requested = value["budget"].as_u64().unwrap() as usize;
-            assert!(requested > context_budget && requested <= context_budget + 512);
+            assert_eq!(requested, expected);
+            assert_eq!(value["limit"], 6);
             // Mirror the API dropping a row if its metadata alone does not fit.
             for hit in rows.as_array().unwrap() {
                 let mut metadata = hit.clone();
@@ -262,10 +263,8 @@ fn events(home: &Path) {
     ordinary["explanation"] = json!({"importance":"normal","graph":{"rank":1}});
     assert_eq!(respond(&startup, json!([ordinary])), Value::Null);
     let first = respond(&startup, json!([hit(1)]));
-    let context = first["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
-    assert!((901..=3000).contains(&context.len()) && context.contains("mem_a"));
+    let initial = context(&first);
+    assert!((901..=3000).contains(&initial.len()) && initial.contains("mem_a"));
     assert_eq!(respond(&prompt, json!([hit(1), ordinary])), Value::Null);
     let changed = respond(&prompt, json!([hit(2)]));
     assert!(
@@ -320,12 +319,49 @@ fn events(home: &Path) {
     assert!(exact["explanation"].to_string().len() > 600);
     for event in [&exact_prompt, &compact] {
         let output = respond(event, json!([exact]));
-        let context = output["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap();
-        assert!(context.contains("Cache timeout") && context.len() <= 1500);
-        assert!(!context.contains("ranking detail"));
+        let text = context(&output);
+        assert!(text.contains("Cache timeout") && text.len() <= 600);
+        assert!(!text.contains("ranking detail"));
     }
+    let miss = (RECALL, json!({"results":[]}));
+    let mut expanded_prompt = prompt.clone();
+    expanded_prompt["prompt"] =
+        json!("Please review repo diff yaml init node unix logs disk cache");
+    let (_, mut requests) = exchange(
+        &server,
+        child(home, "run claude", &url),
+        &expanded_prompt,
+        &[miss.clone(), miss],
+    );
+    assert_eq!(
+        requests[0]["query"],
+        "cache diff disk init logs node repo unix"
+    );
+    assert_eq!(requests[0]["budget"], 3000);
+    requests[0]["semantic"] = json!(true);
+    assert_eq!(requests[0], requests[1]);
+
+    // Both terms are needed for relevance. The second lies beyond the old
+    // read budget and outside the initial 600-byte provider allowance.
+    let rows = json!([
+        {"id":"long","revision":1,"title":"Cache","snippet":format!("{} timeout", "文".repeat(900)),
+         "score":0.016,"explanation":{"bm25":{"rank":1}}},
+        {"id":"short","revision":1,"title":"Cache timeout","snippet":"Retry once.",
+         "score":0.016,"explanation":{"bm25":{"rank":2}}}
+    ]);
+    let first = respond(&exact_prompt, rows.clone());
+    let clipped = context(&first);
+    assert!(clipped.contains("[long r1] Cache — ") && clipped.contains("timeout"));
+    assert!(clipped.ends_with('…') && clipped.len() <= 600);
+    let next = respond(&exact_prompt, rows.clone());
+    assert!(context(&next).contains("[short r1]") && !context(&next).contains("[long r1]"));
+    assert!(respond(&exact_prompt, rows.clone()).is_null());
+    fs::write(&config, "[hooks]\nprompt_budget=1200").unwrap();
+    let expanded = respond(&exact_prompt, rows.clone());
+    let full = context(&expanded);
+    assert!(full.contains("[long r1]") && full.ends_with("timeout") && full.len() <= 3600);
+    assert!(full.len() > clipped.len());
+    assert!(respond(&exact_prompt, rows).is_null());
     assert!(run(&fixture("Stop")).is_null());
     let message = call(
         child(home, "run claude --stop", &url),
