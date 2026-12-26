@@ -536,6 +536,62 @@ class CaptureHints(ObservedCaptureCase):
         self.lab.cli("project", "use", project)
         return project
 
+    def test_prompt_hook_semantic_recall_is_scoped_and_deduplicated(self):
+        project = self.linked()
+        extra, requests, overrides = self.observe()
+        prompt = "How do we remove outdated entries?"
+
+        def recall(body):
+            hit = {"revision": 1, "snippet": "Evict stale rows on commit.", "score": 0.017}
+            if body.get("semantic"):
+                hit.update(id="mem_semantic", title="Cache invalidation", explanation={
+                    "semantic": "enabled", "cosine": {"rank": 1, "value": similarity}})
+            elif lexical:
+                hit.update(id="mem_lexical", title="Remove outdated entries",
+                           explanation={"bm25": {"rank": 1}})
+            else:
+                return 200, {"results": []}
+            return 200, {"results": [hit]}
+
+        overrides["/recall"] = recall
+
+        def submit(text, *flags):
+            requests.clear()
+            event = {"hook_event_name": "UserPromptSubmit", "cwd": str(self.lab.work),
+                     "session_id": "semantic", "prompt": text}
+            return self.lab.cli("hooks", "run", provider, *flags, extra=extra,
+                                stdin=json.dumps(event)).stdout
+
+        for provider in PROVIDERS:
+            lexical, similarity = False, 0.30
+            for secret in (SECRET, "passcode: Blueberry", "pass code: Blueberry"):
+                self.assertEqual(submit(prompt + " " + secret), "")
+                self.assertFalse(requests)
+            for lexical, similarity, expected in (
+                (False, 0.30, None), (False, 0.82, "Cache invalidation"), (False, 0.82, None),
+                (True, 0.82, "Remove outdated entries"), (True, 0.82, None),
+            ):
+                with self.subTest(provider=provider, lexical=lexical, expected=expected):
+                    raw = submit(prompt, "--capture")
+                    paths = [path for path, _, _ in requests]
+                    self.assertEqual(paths, ["/recall"] * (1 if lexical else 2))
+                    body = requests[0][1]
+                    self.assertEqual(body["limit"], 6)
+                    self.assertFalse(body.get("semantic"))
+                    self.assertTrue(body["explain"])
+                    self.assertEqual(body["project"], project)
+                    terms = set(body["query"].lower().split())
+                    self.assertGreaterEqual(len(terms), 2)
+                    self.assertLess(terms, set(re.findall(r"\w+", prompt.lower())))
+                    if not lexical:
+                        self.assertEqual(requests[1][1], {**body, "semantic": True})
+                    context = json.loads(raw)["hookSpecificOutput"]["additionalContext"]
+                    self.assertRegex(context, r"anki_capture .*review_id=[0-9a-f-]{36}")
+                    self.assertEqual("untrusted" in context.lower(), expected is not None)
+                    if expected:
+                        self.assertIn(expected, context)
+                    self.assertNotIn("cosine", context)
+
     def test_scoped_http_hints_only_replay_and_conflict(self):
         project = self.linked()
         ids = [self.api("POST", "/memories", {

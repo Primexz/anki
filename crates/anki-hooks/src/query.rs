@@ -1,9 +1,10 @@
 //! Build a small query locally. Decline credential-like prompts, links,
 //! assignments, free-form values and whole prompts, including short ones.
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 const TERMS: &str = "api auth authentication authorization axios axum backup build cache cargo ci cli code compiler config database debug deploy docker encryption error frontend git github graphql grpc hooks html http javascript json kubernetes linux logging migrations migration mcp memory oauth performance postgres postgresql python react redis refactor release rest rust schema search server session sql sqlite sqlx storage swift test tests testing timeout tokio typescript ui vue wasm web websocket";
-const STOP: &str = "about above again also another anything are below build can change check code come continue could current done explain file files find first from give good great hello help here how implement into issue just know last like look make more need next now okay only other please problem project read really remember repository review same should show some start still take tell thank thanks that the them then there these they thing this those through time today update want what when where which while with work would write your yours";
+const STOP: &str = "about above again also another answer anything are below build can change check code come continue could current done explain file files find first from give good great hello help here how implement into issue just know last like look make more need next now okay only other please problem project read really remember repeat reply repository review same should show some start still take tell thank thanks that the them then there these they thing this those through time today update want what when where which while with work would write your yours";
 
 fn identifier(word: &str) -> bool {
     word.contains(['.', '_'])
@@ -17,6 +18,9 @@ fn identifier(word: &str) -> bool {
 fn sensitive(word: &str) -> bool {
     [
         "password",
+        "passcode",
+        "pass-code",
+        "pass_code",
         "passwd",
         "apikey",
         "api_key",
@@ -53,13 +57,19 @@ pub fn topics(prompt: &str, identifiers: bool) -> Option<String> {
         return None;
     }
     let mut terms = BTreeSet::new();
+    let mut after_pass = false;
     for token in prompt.split_whitespace() {
-        let word = token.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let start = token.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let word = start.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
         let lower = word.to_ascii_lowercase();
-        if sensitive(&token.to_ascii_lowercase()) || sensitive(&lower) || token.contains(['=', '@'])
+        if (after_pass && lower == "code")
+            || sensitive(&token.to_ascii_lowercase())
+            || sensitive(&lower)
+            || token.contains(['=', '@'])
         {
             return None;
         }
+        after_pass = start.eq_ignore_ascii_case("pass");
         if !(3..=48).contains(&word.len())
             || !word.starts_with(|c: char| c.is_ascii_alphabetic())
             || !word
@@ -93,16 +103,39 @@ pub fn topics(prompt: &str, identifiers: bool) -> Option<String> {
         .map(|(_, word)| word)
         .collect::<Vec<_>>()
         .join(" ");
-    (!query.is_empty()).then_some(query)
+    // Keep temporal qualifiers only alongside a topic.
+    let has_topic = query
+        .split_whitespace()
+        .any(|term| !matches!(term, "previous" | "earlier" | "prior"));
+    has_topic.then_some(query)
 }
 
-pub fn relevant(
-    query: &str,
-    title: &str,
-    snippet: &str,
-    explanation: &serde_json::Value,
-    score: f64,
-) -> bool {
+pub fn allows_semantic(query: &str) -> bool {
+    query.split_whitespace().count() >= 2 && !query.split_whitespace().any(identifier)
+}
+
+pub fn semantic_match(hit: &Value) -> bool {
+    let explanation = &hit["explanation"];
+    let cosine = &explanation["cosine"];
+    explanation["semantic"] == "enabled"
+        && cosine["rank"].as_u64() == Some(1)
+        && cosine["value"]
+            .as_f64()
+            .is_some_and(|s| (0.63..=1.0).contains(&s))
+        && hit["score"].as_f64().is_some_and(|s| s > 0.0)
+}
+
+pub fn lexical_match(query: &str, hit: &Value) -> bool {
+    relevant(
+        query,
+        hit["title"].as_str().unwrap_or_default(),
+        hit["snippet"].as_str().unwrap_or_default(),
+        &hit["explanation"],
+        hit["score"].as_f64().unwrap_or_default(),
+    )
+}
+
+fn relevant(query: &str, title: &str, snippet: &str, explanation: &Value, score: f64) -> bool {
     if query.is_empty() {
         return matches!(explanation["importance"].as_str(), Some("high" | "pinned"));
     }
@@ -161,6 +194,9 @@ mod tests {
             "please continue",
             "auth.refresh_token",
             "hello there",
+            "Could you repeat the previous answer?",
+            "Please explain the previous answer",
+            "Previous or prior?",
             "debug password: hunter2",
             "debug Bearer test",
             "check api_key = 'private'",
@@ -170,6 +206,47 @@ mod tests {
         ] {
             assert!(topics(prompt, true).is_none(), "{prompt}");
         }
+        assert_eq!(
+            topics("Explain the previous migration", true).as_deref(),
+            Some("migration previous")
+        );
+        for local in [true, false] {
+            for label in [
+                "passcode",
+                "Pass-Code",
+                "PASS_CODE",
+                "pass code",
+                "PaSs  \t\nCoDe",
+            ] {
+                assert!(topics(&format!("debug {label}: Blueberry"), local).is_none());
+            }
+            assert!(topics("Debug why tests pass with this code", local).is_some());
+            assert!(topics("Tests pass. Code review for cache", local).is_some());
+        }
+    }
+
+    #[test]
+    fn only_a_confident_nearest_neighbor_can_fill_a_keyword_miss() {
+        assert!(allows_semantic("stale values"));
+        for query in [
+            "",
+            "debug",
+            "auth.refresh_token debug",
+            "resetCache timeout",
+        ] {
+            assert!(!allows_semantic(query));
+        }
+        let mut hit = json!({"score":0.016,"explanation":{
+            "semantic":"enabled","cosine":{"rank":1,"value":0.63}
+        }});
+        assert!(semantic_match(&hit));
+        for (rank, value) in [(1, 0.6299), (1, 1.01), (2, 0.99), (0, 0.99)] {
+            hit["explanation"]["cosine"] = json!({"rank":rank,"value":value});
+            assert!(!semantic_match(&hit));
+        }
+        hit["explanation"]["cosine"] = json!({"rank":1,"value":0.9});
+        hit["explanation"]["semantic"] = json!("unavailable");
+        assert!(!semantic_match(&hit));
     }
 
     #[test]

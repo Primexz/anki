@@ -80,7 +80,7 @@ anki embeddings install && anki embeddings enable
 anki embeddings status
 ```
 
-With embeddings enabled, MCP combines keyword and semantic results by default. In the CLI, use `anki search "login failures" --semantic`.
+With embeddings enabled, MCP combines keyword and semantic results by default. If keyword recall misses, prompt hooks can retry the filtered query for one semantic match. In the CLI, use `anki search "login failures" --semantic`.
 
 ## Background maintenance
 
