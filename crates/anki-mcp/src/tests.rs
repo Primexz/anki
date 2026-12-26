@@ -345,6 +345,7 @@ async fn rpc(enabled: bool) {
     assert!(init["result"]["capabilities"]["tools"].is_object());
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.len() <= 512);
+    assert!(instructions.contains("file or symbol"));
     assert!(instructions.to_lowercase().contains("request approval"));
     assert_eq!(instructions.contains("anki_capture"), enabled);
     assert!(instructions.contains("checkout"));
@@ -355,6 +356,9 @@ async fn rpc(enabled: bool) {
     let listing = receive!();
     let tools = listing["result"]["tools"].as_array().unwrap();
     let search = tools.iter().find(|t| t["name"] == "anki_search").unwrap();
+    let guidance = search["description"].as_str().unwrap();
+    assert!(guidance.contains("unfamiliar code"));
+    assert!(guidance.contains("context is still missing"));
     let schema = &search["inputSchema"];
     assert!(schema["properties"].get("include_references").is_none());
     assert_eq!(schema["required"], json!(["query"]));

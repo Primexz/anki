@@ -36,13 +36,16 @@ pub struct Reference {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
+    /// Use "" to look up a file or symbol without filtering by keywords.
     pub query: String,
     /// Defaults to the linked project, or a matching Git project when capture is enabled, plus shared memories.
     pub project: Option<String>,
     pub all_projects: Option<bool>,
     pub kind: Option<Kind>,
     pub tag: Option<String>,
+    /// Exact repo-relative path in a saved reference.
     pub file: Option<String>,
+    /// Exact symbol in a saved reference.
     pub symbol: Option<String>,
     pub branch: Option<String>,
     /// Request hybrid search by default. Set false for lexical search, also used when the model is unavailable.
