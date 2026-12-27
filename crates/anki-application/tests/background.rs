@@ -468,8 +468,9 @@ async fn overflow_limits_apply_only_to_the_matching_anchor_and_config() {
     let dir = tempfile::tempdir().unwrap();
     let s = Service::open(dir.path().join("db")).await.unwrap();
     let pair = capture(&s, "Local").await;
-    let initial = claim(&s).await;
-    let anchor = &initial["anchor"];
+    let anchor = &pair["ids"][0];
+    let neighbor = &pair["ids"][1];
+    s.maintenance_control("run").await.unwrap();
     sqlx::query(
         "INSERT INTO maintenance_input_limits(memory_id,config_id,input_cap,failures)
                  VALUES(?,'provider-a',1,1)",
@@ -478,32 +479,28 @@ async fn overflow_limits_apply_only_to_the_matching_anchor_and_config() {
     .execute(s.pool())
     .await
     .unwrap();
-    s.maintenance_defer(id(&initial), 0).await.unwrap();
-    for config in ["provider-a", "provider-b", ""] {
+    for (target, config, expected_count) in [
+        (anchor, "provider-a", 1),
+        (anchor, "provider-b", 2),
+        (anchor, "", 2),
+        (neighbor, "provider-a", 2),
+    ] {
+        // A capped retry defers only its anchor, so the neighbor can become due first.
+        // Put the intended anchor first while keeping both memories eligible.
+        sqlx::query("UPDATE background_jobs SET due_at=0 WHERE memory_id=?")
+            .bind(target.as_str())
+            .execute(s.pool())
+            .await
+            .unwrap();
         let retry = s
             .maintenance_next_for(110_000, config)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(retry["anchor"], *anchor);
-        assert_eq!(
-            retry["memories"].as_array().unwrap().len(),
-            if config == "provider-a" { 1 } else { 2 }
-        );
+        assert_eq!(retry["anchor"], *target);
+        assert_eq!(retry["memories"].as_array().unwrap().len(), expected_count);
         s.maintenance_defer(id(&retry), 0).await.unwrap();
     }
-    sqlx::query("UPDATE background_jobs SET due_at=unixepoch()+60 WHERE memory_id=?")
-        .bind(anchor.as_str())
-        .execute(s.pool())
-        .await
-        .unwrap();
-    let other = s
-        .maintenance_next_for(110_000, "provider-a")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_ne!(other["anchor"], *anchor);
-    assert!(pair["ids"].as_array().unwrap().contains(&other["anchor"]));
 }
 
 #[tokio::test]
