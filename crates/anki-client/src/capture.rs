@@ -35,7 +35,7 @@ pub fn mode(home: &Path) -> Result<AutomationMode> {
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() > 2)
     {
-        let _ = update(home, |reviews, _| {
+        let _ = update(home, None, |reviews, _| {
             reviews.clear();
             Ok(())
         });
@@ -208,7 +208,20 @@ pub fn project_name(cwd: &Path) -> Result<Option<String>> {
 const STATE: &str = "capture-reviews.json";
 const LOCK: &str = "capture-reviews.lock";
 const MAX_REVIEWS: usize = 64;
-const TTL_SECS: u64 = 30 * 60;
+const PENDING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const RECEIPT_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Only reported when the requested receipt still exists in the same scope.
+#[derive(Debug)]
+pub struct ReviewExpired;
+
+impl std::fmt::Display for ReviewExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Capture review expired. Continue the task without retrying.")
+    }
+}
+
+impl std::error::Error for ReviewExpired {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 enum Status {
@@ -226,6 +239,7 @@ struct Review {
     session: String,
     turn: Option<String>,
     scope: String,
+    // Start of the current window. Keep the existing on-disk field name.
     created: SystemTime,
     status: Status,
     batch: Option<String>,
@@ -241,6 +255,27 @@ struct Review {
 }
 
 impl Review {
+    fn awaiting_first_use(&self) -> bool {
+        self.status == Status::Pending && self.batch.is_none()
+    }
+
+    fn ttl(&self) -> Duration {
+        // A delayed named prompt must not displace a newer pending turn.
+        if self.awaiting_first_use() || self.status == Status::Superseded {
+            PENDING_TTL
+        } else {
+            RECEIPT_TTL
+        }
+    }
+
+    // Switch to the short retry window exactly once, under the receipt lock.
+    // The first reservation binds a batch and Stop changes the status.
+    fn start_retry_window(&mut self, now: SystemTime) {
+        if self.awaiting_first_use() {
+            self.created = now;
+        }
+    }
+
     fn valid(&self) -> bool {
         let is_digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         !self.id.is_nil()
@@ -366,11 +401,12 @@ fn lock(home: &Path) -> Result<fs::File> {
 
 fn edit<T>(home: &Path, run: impl FnOnce(&mut Vec<Review>, SystemTime) -> Result<T>) -> Result<T> {
     ensure!(enabled(home)?, "automatic capture disabled");
-    update(home, run)
+    update(home, None, run)
 }
 
 fn update<T>(
     home: &Path,
+    requested: Option<(Uuid, &str)>,
     run: impl FnOnce(&mut Vec<Review>, SystemTime) -> Result<T>,
 ) -> Result<T> {
     let _guard = lock(home)?;
@@ -381,23 +417,40 @@ fn update<T>(
     ensure!(reviews.iter().all(Review::valid), "invalid review state");
     // Fail closed on receipts predating a configuration change, including
     // disabling and later re-enabling capture within a turn.
+    let now = SystemTime::now();
     let changed = match home.join("config.toml").symlink_metadata() {
         Ok(meta) => meta.modified()?,
         Err(e) if e.kind() == ErrorKind::NotFound => UNIX_EPOCH,
         Err(e) => return Err(e.into()),
     };
-    let now = SystemTime::now();
-    reviews.retain(|r| {
-        r.created >= changed
-            && now
-                .duration_since(r.created)
-                .is_ok_and(|age| age.as_secs() < TTL_SECS)
-    });
     for review in reviews.iter_mut().filter(|r| r.legacy_assignment) {
         review.status = Status::Superseded;
     }
+    let mut expired = false;
+    reviews.retain(|r| {
+        let Ok(age) = now.duration_since(r.created) else {
+            return false;
+        };
+        if r.created < changed {
+            return false;
+        }
+        if age < r.ttl() {
+            return true;
+        }
+        expired |= requested == Some((r.id, r.scope.as_str()))
+            && !matches!(r.status, Status::Preparing | Status::Superseded);
+        false
+    });
+    ensure!(!expired, ReviewExpired);
     let result = run(&mut reviews, now)?;
-    reviews.drain(..reviews.len().saturating_sub(MAX_REVIEWS));
+    // Prefer dropping old turn markers over a different session's pending save.
+    if reviews.len() > MAX_REVIEWS {
+        let oldest = reviews
+            .iter()
+            .position(|r| r.status == Status::Superseded)
+            .unwrap_or(0);
+        reviews.remove(oldest);
+    }
     let updated = serde_json::to_string(&reviews)?;
     if updated != raw.as_deref().unwrap_or("[]") {
         ensure!(updated.len() <= 32 * 1024, "oversized review state");
@@ -537,7 +590,8 @@ fn reserve_review(
 ) -> Result<Option<Vec<enrichment::Generated>>> {
     let scope = scope(cwd)?;
     let hash = digest(&[batch]);
-    edit(home, |reviews, _| {
+    ensure!(enabled(home)?, "automatic capture disabled");
+    update(home, Some((review_id, &scope)), |reviews, now| {
         let review = current(reviews, review_id)?;
         ensure!(review.scope == scope, "review scope mismatch");
         if let Some(reserved) = &review.batch {
@@ -547,6 +601,7 @@ fn reserve_review(
                 review.status != Status::Complete,
                 "missing review reservation"
             );
+            review.start_retry_window(now);
             review.batch = Some(hash);
             review.git = enrich.then(Vec::new);
         }
@@ -597,7 +652,7 @@ impl Reminder {
             return Ok(false);
         }
         let scope = scope(cwd)?;
-        update(home, |reviews, _| {
+        update(home, None, |reviews, _| {
             Ok(reviews
                 .iter()
                 .any(|r| r.id == self.0 && r.scope == scope && r.status == Status::Reminded))
@@ -635,12 +690,13 @@ fn take_reminder(
     let (session, turn) = identity(provider, session_id, turn_id)?;
     let mode = mode(home)?;
     ensure!(mode != AutomationMode::Off, "automatic capture disabled");
-    update(home, |reviews, _| {
+    update(home, None, |reviews, now| {
         Ok(reviews
             .iter_mut()
             .find(|r| r.session == session && r.turn == turn && r.status == Status::Pending)
             .filter(|r| scope.as_ref().is_none_or(|expected| expected == &r.scope))
             .map(|r| {
+                r.start_retry_window(now);
                 r.status = Status::Reminded;
                 Reminder(r.id)
             }))

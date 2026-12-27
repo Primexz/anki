@@ -3,10 +3,12 @@
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 import re
 import shlex
 import subprocess
 import threading
+import time
 import unittest
 import uuid
 
@@ -307,6 +309,55 @@ class Capture(CaptureCase):
         retry.call("anki_capture", {**empty, "memories": [PREFERENCE]}, error=True)
         self.assertEqual(self.memories(), [])
         self.assertIsNone(self.stop("codex"))
+
+    def age_review(self, review, seconds):
+        # Age the fixture config too, so the review still postdates it.
+        before = time.time() - seconds - 60
+        os.utime(self.lab.home / "config.toml", (before, before))
+        path = self.lab.home / "capture-reviews.json"
+        rows = json.loads(path.read_text())
+        row, = [r for r in rows if r["id"] == review]
+        row["created"]["secs_since_epoch"] -= seconds
+        path.write_text(json.dumps(rows))
+
+    def test_long_turn_captures_directly_or_after_one_stop_reminder(self):
+        cwd = self.checkout()
+        project = self.api("POST", "/projects", {"name": "Explicit"})["id"]
+        self.lab.cli("project", "use", project, cwd=cwd)
+        self.lab.cli("hooks", "install", "all")
+        client = self.mcp(cwd)
+        for provider, memory in zip(PROVIDERS, (DECISION, FIX)):
+            with self.subTest(provider=provider):
+                turn = "long" if provider == "codex" else None
+                review = self.prompt(provider, cwd=cwd, turn=turn)
+                self.age_review(review, 46 * 60 + 43)
+                # Another session can touch the shared receipt file mid-task.
+                self.prompt(provider, cwd=cwd, session="unrelated-session")
+                if provider == "claude":
+                    self.assertIn(review, self.stop(provider, cwd=cwd)["reason"])
+                    self.assertIsNone(self.stop(provider, cwd=cwd))
+                args = {"review_id": review, "memories": [memory]}
+                receipt = client.call("anki_capture", args)
+                self.assertEqual(receipt["project_id"], project)
+                self.assertEqual(receipt["saved"], 1)
+                self.assertEqual(client.call("anki_capture", args), receipt)
+                self.assertIsNone(self.stop(provider, cwd=cwd, turn=turn))
+        self.assertEqual(len(self.memories()), 2)
+
+    def test_expired_review_reports_expiry_without_echoing_input(self):
+        self.lab.cli("hooks", "install", "codex")
+        review = self.prompt("codex")
+        self.age_review(review, 24 * 60 * 60)
+        client = self.mcp()
+        args = {"review_id": review, "memories": [PREFERENCE]}
+        error = client.call("anki_capture", args, error=True)
+        self.assertIn("review expired", error.lower())
+        for private in (review, PREFERENCE["content"], str(self.lab.root)):
+            self.assertNotIn(private, error)
+        invalid = {**args, "review_id": str(uuid.uuid4())}
+        self.assertNotIn("expired", client.call("anki_capture", invalid, error=True))
+        self.assertIsNone(self.stop("codex"))
+        self.assertEqual(self.memories(), [])
 
     def test_installed_capture_empty_and_positive_for_both_providers(self):
         cwd = self.checkout()

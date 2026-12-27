@@ -486,16 +486,73 @@ fn bounded_history_expires_without_extending_on_retry() -> Result<()> {
     assert_eq!(reviews.len(), MAX_REVIEWS);
     assert!(validate_review(home, first, home, EMPTY).is_err());
     let old = reviews[0].id;
-    reviews[0].created -= Duration::from_secs(TTL_SECS);
+    reviews[0].created -= PENDING_TTL;
     reviews[1].created += Duration::from_secs(60);
     fs::write(home.join(STATE), serde_json::to_vec(&reviews)?)?;
-    assert!(validate_review(home, old, home, EMPTY).is_err());
+    assert!(
+        validate_review(home, old, home, EMPTY)
+            .unwrap_err()
+            .is::<ReviewExpired>()
+    );
     assert_eq!(request_review(home, "codex", "1", Some("turn"))?, None);
     assert_eq!(request_review(home, "codex", "2", Some("turn"))?, None);
     assert_eq!(
         request_review(home, "codex", "3", Some("turn"))?,
         Some(reviews[2].id)
     );
+    Ok(())
+}
+
+#[test]
+fn first_use_opens_one_short_window_and_replays_cannot_extend_it() -> Result<()> {
+    for stop_first in [false, true] {
+        let dir = tempdir()?;
+        let home = dir.path();
+        let id = begin(home, "codex", "session", None, home)?;
+        let path = home.join(STATE);
+        let read = || -> Result<Review> {
+            Ok(serde_json::from_slice::<Vec<Review>>(&fs::read(&path)?)?.remove(0))
+        };
+        let age = |duration| -> Result<SystemTime> {
+            let mut receipt = read()?;
+            receipt.created -= duration;
+            fs::write(&path, serde_json::to_vec(&[&receipt])?)?;
+            Ok(receipt.created)
+        };
+        let stop = || request_review(home, "codex", "session", None);
+        let original = age(RECEIPT_TTL)?;
+        if stop_first {
+            assert_eq!(stop()?, Some(id));
+        } else {
+            validate_review(home, id, home, EMPTY)?;
+        }
+        assert!(read()?.created > original);
+        let reserved = age(Duration::from_secs(60))?;
+        validate_review(home, id, home, EMPTY)?;
+        assert_eq!(stop()?, (!stop_first).then_some(id));
+        complete(home, id, EMPTY)?;
+        validate_review(home, id, home, EMPTY)?;
+        assert_eq!(read()?.created, reserved);
+        age(RECEIPT_TTL)?;
+        assert!(
+            validate_review(home, id, home, EMPTY)
+                .unwrap_err()
+                .is::<ReviewExpired>()
+        );
+        assert_eq!(stop()?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_busy_session_cannot_displace_a_long_turn_with_retired_markers() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let id = begin(home, "codex", "long", None, home)?;
+    for i in 0..=MAX_REVIEWS {
+        begin(home, "codex", "busy", Some(&i.to_string()), home)?;
+    }
+    validate_review(home, id, home, EMPTY)?;
     Ok(())
 }
 

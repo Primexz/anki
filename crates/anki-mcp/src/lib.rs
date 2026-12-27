@@ -246,10 +246,13 @@ impl Anki {
         &self,
         Parameters(args): Parameters<Automatic<Capture>>,
     ) -> CallToolResult {
-        let result = self
-            .capture(args.0)
-            .await
-            .map_err(|_| anyhow::anyhow!("Capture unavailable or invalid. Continue the task."));
+        let result = self.capture(args.0).await.map_err(|err| {
+            if let Some(expired) = err.downcast_ref::<anki_client::capture::ReviewExpired>() {
+                anyhow::anyhow!("{expired}")
+            } else {
+                anyhow::anyhow!("Capture unavailable or invalid. Continue the task.")
+            }
+        });
         respond(result, 1024)
     }
 
