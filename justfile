@@ -6,6 +6,10 @@ build: _web
 install: _web
     cargo install --locked --path crates/anki --root "$HOME/.local"
 
+# Set and verify the release version without committing or tagging.
+bump version:
+    @python3 scripts/version.py bump {{quote(version)}}
+
 _web:
     cd web && npm ci && npm run build
 

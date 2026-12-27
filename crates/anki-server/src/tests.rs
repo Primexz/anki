@@ -273,6 +273,7 @@ async fn optimistic_mutations_and_retries() {
         .send("GET", "/openapi.json", "", Value::Null, &[], 200)
         .await
         .1;
+    assert_eq!(docs["info"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(docs["paths"]["/api/1.0/memories"]["post"].is_object());
     let stats = f.owner("GET", "/metrics", Value::Null).await;
     assert!(stats.as_str().unwrap().contains("anki_indexed_memories 1"));

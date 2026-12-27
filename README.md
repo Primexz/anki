@@ -54,7 +54,7 @@ docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.0.0
+  ghcr.io/primexz/anki:v1.0.1
 ```
 
 Run `docker exec anki anki status`. To sign in at [127.0.0.1:7391](http://127.0.0.1:7391/), read the token privately with `docker exec anki cat /var/lib/anki/owner.token`. See [Compose and HTTPS](deploy/README.md#docker-compose).

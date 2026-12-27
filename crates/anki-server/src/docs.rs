@@ -53,7 +53,7 @@ struct Memory {
 }
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "Anki", version = "1.0.0"),
+    info(title = "Anki"),
     components(schemas(Memory, Reference, ApiError, Failure, Overview, Settings))
 )]
 struct Api;

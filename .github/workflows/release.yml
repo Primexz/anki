@@ -25,19 +25,7 @@ jobs:
       - id: check
         name: Require a stable tag matching every package
         run: |
-          python3 - <<'PY'
-          import json, os, pathlib, re, tomllib
-          tag = os.environ["GITHUB_REF_NAME"]
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-              raise SystemExit("Expected vMAJOR.MINOR.PATCH")
-          workspace = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-          versions = {workspace, json.loads(pathlib.Path("web/package.json").read_text())["version"]}
-          for manifest in pathlib.Path("crates").glob("*/Cargo.toml"):
-              version = tomllib.loads(manifest.read_text())["package"]["version"]
-              versions.add(workspace if version == {"workspace": True} else version)
-          if versions != {tag[1:]}:
-              raise SystemExit(f"Package versions {versions} disagree with {tag}")
-          PY
+          python3 scripts/version.py check "$GITHUB_REF_NAME"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
           [[ "$ANKI_SEMANTIC" == true || "$ANKI_SEMANTIC" == false ]]
 

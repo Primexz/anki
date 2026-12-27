@@ -15,6 +15,10 @@ Local embedding support is enabled at compile time. The build may download ONNX 
 
 Run `just site` to preview the [Astro homepage](http://127.0.0.1:4321/anki/). Changes to `site/` on `master` publish to GitHub Pages.
 
+## Prepare a release
+
+Run `just bump 1.0.2` with the desired version and Python 3.11+. It updates the Rust workspace, web package, lockfiles and Docker examples. OpenAPI inherits the workspace version. Review the diff before committing and tagging. The command creates no commits or tags.
+
 ## Run tests
 
 Use Git and Python 3.10+. Run these checks from the repository root.
