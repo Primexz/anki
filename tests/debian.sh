@@ -50,7 +50,13 @@ dpkg-deb --root-owner-group -Zzstd -z1 --build "$work/root" "$work/previous.deb"
 run_apt() { sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -y "$@"; }
 cleanup() {
     rm -rf -- "$work"
-    run_apt purge "$pkg" "$client"
+    # Removing a local package without conffiles can erase its dpkg entry.
+    local package
+    for package in "$pkg" "$client"; do
+        if dpkg-query -W "$package" &>/dev/null; then
+            run_apt purge "$package"
+        fi
+    done
     # Removal deliberately preserves data. This VM started with no state.
     sudo -n rm -rf --one-file-system -- "$state"
 }
