@@ -12,6 +12,6 @@ anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-rpassword = "7"
+rpassword = "8"
 toml_edit = "0.25"
 tempfile.workspace = true
