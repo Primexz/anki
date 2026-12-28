@@ -21,84 +21,95 @@ Anki stores memories in SQLite on your machine or a private server.
 
 ## Install
 
-**Homebrew** · Local agent on Apple Silicon Macs or Linux (x86_64 or ARM64)
+| Choose | What you get |
+| --- | --- |
+| [Anki Client](#anki-client) | Connect to an existing server from the CLI, MCP and hooks. No local service. |
+| [Anki Full](#anki-full) | Host your own server with the web UI, backups, local embeddings and all client tools. |
+
+### Anki Client
+
+On the server, run `anki-full token create workstation` as the owner. For Docker, use `docker exec anki anki-full token create workstation`. Copy only the agent token.
+
+On your workstation, replace the example URL and paste the token at the hidden prompt.
 
 ```sh
-brew install primexz/tap/anki
-brew services start primexz/tap/anki
+brew install primexz/tap/anki-client
+anki-client connect https://memory.example.org
+anki-client project list
 ```
 
-Run both commands once without `sudo`. Anki starts now and at each login.
+[Linux packages](deploy/README.md#debian-and-ubuntu) · [Manual configuration](deploy/README.md#agent-clients) · [Connect an agent](#connect-an-agent)
 
-<details>
-<summary><strong>Cargo</strong> · Local agent with a foreground server</summary>
+### Anki Full
+
+Install with Homebrew on Apple Silicon or Linux (x86-64 and ARM64). Run both commands once without `sudo` to start the service now and at login.
 
 ```sh
-cargo install --locked --git https://github.com/Primexz/anki.git anki
-anki init && anki serve
+brew install primexz/tap/anki-full
+brew services start primexz/tap/anki-full
 ```
 
-Keep this terminal open and use another for setup. On later starts, run `anki serve`.
-
-Cargo omits the web UI. To include it, [build from source](CONTRIBUTING.md#build-from-source) or [verify a signed release](deploy/README.md#verify-a-release).
-
-</details>
+Open [127.0.0.1:7391](http://127.0.0.1:7391/) and sign in with `~/.anki/owner.token`. Keep that token private.
 
 <details>
-<summary><strong>Docker</strong> · Server and web UI on amd64 or arm64</summary>
-
-Docker pulls the published image and persists data in the `anki-data` volume.
+<summary>Docker</summary>
 
 ```sh
 docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.0.1
+  ghcr.io/primexz/anki:v1.1.0
 ```
 
-Run `docker exec anki anki status`. To sign in at [127.0.0.1:7391](http://127.0.0.1:7391/), read the token privately with `docker exec anki cat /var/lib/anki/owner.token`. See [Compose and HTTPS](deploy/README.md#docker-compose).
+Read the owner token privately with `docker exec anki cat /var/lib/anki/owner.token`. See [Compose and HTTPS](deploy/README.md#docker-compose).
 
 </details>
 
 <details>
-<summary><strong>Debian 13 or Ubuntu 24.04+</strong> · Server and web UI with systemd</summary>
+<summary>Debian and Ubuntu</summary>
 
-Choose a [GitHub release](https://github.com/Primexz/anki/releases) with `primexz-anki_VERSION_ARCH.deb` for amd64 or arm64. [Verify the package, install it and check the listener](deploy/README.md#debian-and-ubuntu) before signing in.
+Choose `primexz-anki-full` for the systemd service or `primexz-anki-client` for a workstation. [Verify and install the package](deploy/README.md#debian-and-ubuntu).
 
 </details>
 
-For Docker or systemd, [set up a separate client](deploy/README.md#agent-clients) only if you want to connect an agent.
+<details>
+<summary>Cargo</summary>
 
-## Check the server
+Choose one of these commands.
 
-After Homebrew or Cargo setup, run `anki doctor` and check for `"ok": true`.
+```sh
+cargo install --locked --git https://github.com/Primexz/anki.git anki-client
+cargo install --locked --git https://github.com/Primexz/anki.git anki-full
+```
 
-With Homebrew, open [127.0.0.1:7391](http://127.0.0.1:7391/), paste the contents of `~/.anki/owner.token` into **Owner token** and click **Sign in**. Never share this token with an agent.
+For the client, run `anki-client connect` with your server URL. For the full server, run `anki-full init && anki-full serve`. The Cargo build omits the web UI. For embedded assets, [build from source](CONTRIBUTING.md#build-from-source) or use a [signed release](deploy/README.md#verify-a-release).
+
+</details>
 
 [![Anki memory graph and inspector](docs/images/graph.png)](docs/images/graph.png)
 
 ## Connect an agent
 
-As owner, run `anki token create coding-agent --save` for a trusted local agent if `~/.anki/agent.token` is missing. Run `anki project init` at a new project’s root. See [remote setup and project binding](docs/guide.md#agents).
+Use the commands below for **Anki Client**. With **Anki Full** on the same machine, first run `anki-full token create coding-agent --save` once and use `anki-full` in place of `anki-client` below.
 
-Choose your client. The default hooks enable recall and automatic capture.
+Run `anki-client project init` in a new project or [link an existing project](docs/guide.md#agents). Then choose your agent.
 
 **Codex**
 
 ```sh
-codex mcp add anki -- "$(command -v anki)" mcp
-anki hooks install codex
+codex mcp add anki -- "$(command -v anki-client)" mcp
+anki-client hooks install codex
 ```
 
 **Claude Code**
 
 ```sh
-claude mcp add --transport stdio --scope user anki -- "$(command -v anki)" mcp
-anki hooks install claude
+claude mcp add --transport stdio --scope user anki -- "$(command -v anki-client)" mcp
+anki-client hooks install claude
 ```
 
-Restart the agent. Check `/mcp`, review commands in `/hooks` before trusting them and run `anki hooks doctor`.
+Restart the agent, review the commands in `/hooks`, check `/mcp` and run `anki-client hooks doctor`.
 
 ## Local embeddings
 
@@ -107,11 +118,11 @@ Anki searches keywords and exact code identifiers out of the box. Embeddings add
 These commands download `BAAI/bge-small-en-v1.5` from Hugging Face (about 134 MB) and start indexing notes in the background. The model runs on your Anki server without an API key.
 
 ```sh
-anki embeddings install && anki embeddings enable
-anki embeddings status
+anki-full embeddings install && anki-full embeddings enable
+anki-full embeddings status
 ```
 
-With embeddings enabled, MCP combines keyword and semantic results by default. If keyword recall misses, prompt hooks can retry the filtered query for one semantic match. In the CLI, use `anki search "login failures" --semantic`.
+With embeddings enabled, MCP combines keyword and semantic results by default. If keyword recall misses, prompt hooks can retry the filtered query for one semantic match. In the CLI, use `anki-client search "login failures" --semantic`.
 
 ## Background maintenance
 
@@ -119,6 +130,6 @@ Anki checks for missing or outdated search entries and repairs them locally. Thi
 
 **Model review is off by default.** If enabled, Anki can send full notes, revision history and shared preferences to an OpenAI-compatible provider. Anki validates the model’s suggestions before automatically linking, merging, editing or archiving notes.
 
-[Configure model review](docs/guide.md#background-maintenance) or check its status with `anki maintenance status`.
+[Configure model review](docs/guide.md#background-maintenance) or check its status with `anki-full maintenance status`.
 
 [User guide](docs/guide.md) · [Deployment](deploy/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

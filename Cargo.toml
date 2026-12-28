@@ -3,20 +3,22 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]
+anki-cli = { path = "crates/anki-cli" }
 anki-application = { path = "crates/anki-application" }
-anki-client = { path = "crates/anki-client" }
+anki-client-core = { path = "crates/anki-client-core" }
 anki-domain = { path = "crates/anki-domain" }
 anki-embeddings = { path = "crates/anki-embeddings" }
 anki-hooks = { path = "crates/anki-hooks" }
 anki-mcp = { path = "crates/anki-mcp" }
 anki-retrieval = { path = "crates/anki-retrieval" }
 anki-server = { path = "crates/anki-server" }
+clap = { version = "4.5", features = ["derive"] }
 anyhow = "1"
 axum = "0.8"
 futures-util = "0.3"

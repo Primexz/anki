@@ -22,13 +22,32 @@ pub use anki_domain::{MAX_TOKEN_BUDGET, budget, markdown_section};
 pub const DEFAULT_BIND: &str = "127.0.0.1:7391";
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7391";
 
-pub fn home() -> Result<PathBuf> {
-    let dir = match env::var_os("ANKI_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => env::home_dir().context("set ANKI_HOME")?.join(".anki"),
-    };
-    check_home(&dir)?;
-    Ok(dir)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Full,
+    Client,
+}
+
+impl Profile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "anki-full",
+            Self::Client => "anki-client",
+        }
+    }
+
+    pub fn home(self) -> Result<PathBuf> {
+        let folder = match self {
+            Self::Full => ".anki",
+            Self::Client => ".anki-client",
+        };
+        let dir = match env::var_os("ANKI_HOME") {
+            Some(dir) => PathBuf::from(dir),
+            None => env::home_dir().context("set ANKI_HOME")?.join(folder),
+        };
+        check_home(&dir)?;
+        Ok(dir)
+    }
 }
 
 fn check_home(dir: &Path) -> Result<()> {
@@ -314,8 +333,13 @@ fn credential(dir: &Path, agent: bool) -> Result<String> {
             .map_err(|_| anyhow::anyhow!("invalid ANKI_TOKEN"));
     }
     let file = dir.join(if agent { "agent.token" } else { "owner.token" });
-    let secret = read_local(&file, FileKind::Token)?
-        .with_context(|| format!("set ANKI_TOKEN or provision {}", file.display()))?;
+    let secret = read_local(&file, FileKind::Token)?.with_context(|| {
+        if agent {
+            format!("missing {}. Use anki-client connect <url> for a remote client or anki-full token create editor --save for a local agent", file.display())
+        } else {
+            format!("set ANKI_TOKEN or provision {}", file.display())
+        }
+    })?;
     Ok(secret.trim().to_owned())
 }
 
@@ -358,28 +382,46 @@ fn request_timeout(method: &Method, path: &str) -> Duration {
     Duration::from_secs(seconds)
 }
 
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 impl Client {
-    pub fn new(agent: bool) -> Result<Self> {
-        let dir = home()?;
+    pub fn from_home(dir: &Path, agent: bool) -> Result<Self> {
+        check_home(dir)?;
+        // Read a consistent URL/token pair while connect may replace them.
+        #[cfg(unix)]
+        let _lock = if dir.is_dir() {
+            let directory = fs::File::open(dir)?;
+            directory.lock_shared()?;
+            Some(directory)
+        } else {
+            None
+        };
         let url = match env::var("ANKI_URL") {
             Ok(url) => url,
-            Err(env::VarError::NotPresent) => Config::load(&dir)?
+            Err(env::VarError::NotPresent) => Config::load(dir)?
                 .client
                 .url
                 .unwrap_or_else(|| DEFAULT_URL.to_owned()),
             Err(_) => bail!("invalid ANKI_URL"),
         };
-        Self::connect(&url, &credential(&dir, agent)?)
+        let token = credential(dir, agent)?;
+        ensure!(
+            !agent || !token.starts_with("anki_owner_"),
+            "expected an agent token"
+        );
+        Self::connect(&url, &token)
     }
 
-    pub fn connect(endpoint: &str, token: &str) -> Result<Self> {
+    pub fn origin(endpoint: &str) -> Result<Url> {
         let url = Url::parse(endpoint).context("invalid server URL")?;
         let host = url.host_str().context("missing server host")?;
-        let local = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
+        let local = is_loopback(host);
         ensure!(
             url.scheme() == "https" || (url.scheme() == "http" && local),
             "use HTTPS for a remote Anki server"
@@ -391,6 +433,17 @@ impl Client {
                 && url.fragment().is_none(),
             "remove user info, query or fragment from server URL"
         );
+        ensure!(
+            url.path() == "/",
+            "use the server origin without /api/1.0 or a path"
+        );
+        Ok(url)
+    }
+
+    pub fn connect(endpoint: &str, token: &str) -> Result<Self> {
+        let url = Self::origin(endpoint)?;
+        let host = url.host_str().context("missing server host")?;
+        let local = is_loopback(host);
         ensure!(
             !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
             "invalid Anki token"

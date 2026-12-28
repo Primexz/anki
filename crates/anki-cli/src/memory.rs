@@ -2,7 +2,7 @@ use crate::{
     args::{Fields, Query, Scope},
     git,
 };
-use anki_client::{ApiError, Client, Memory, Results, markdown_section, project_in};
+use anki_client_core::{ApiError, Client, Memory, Results, markdown_section, project_in};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -149,7 +149,11 @@ fn search_output(mut output: Results, checkout: Option<&Path>) -> Result<Value> 
     }
     let mut value = serde_json::to_value(output)?;
     if let Some(dir) = checkout {
-        anki_client::git::annotate(dir, &mut value, Instant::now() + Duration::from_millis(250));
+        anki_client_core::git::annotate(
+            dir,
+            &mut value,
+            Instant::now() + Duration::from_millis(250),
+        );
     }
     Ok(value)
 }
@@ -179,7 +183,9 @@ mod tests {
     use std::fs;
 
     fn query(dir: &Path, args: &[&str]) -> Result<Value> {
-        let cli = Cli::try_parse_from(["anki"].into_iter().chain(args.iter().copied()))?;
+        let cli = Cli::<Command>::try_parse_from(
+            ["anki-client"].into_iter().chain(args.iter().copied()),
+        )?;
         match cli.command {
             Command::Search(q) | Command::Recall(q) => q.body(Some(dir)),
             _ => unreachable!(),

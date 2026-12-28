@@ -47,30 +47,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
-name = "anki"
-version = "1.0.1"
-dependencies = [
- "anki-client",
- "anki-hooks",
- "anki-mcp",
- "anki-server",
- "anyhow",
- "clap",
- "clap_complete",
- "hex",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "sha2",
- "tempfile",
- "tokio",
- "toml",
- "uuid",
-]
-
-[[package]]
 name = "anki-application"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anki-domain",
  "anki-retrieval",
@@ -86,8 +64,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "anki-cli"
+version = "1.1.0"
+dependencies = [
+ "anki-client-core",
+ "anki-hooks",
+ "anki-mcp",
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "hex",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2",
+ "tempfile",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "anki-client"
-version = "1.0.1"
+version = "1.1.0"
+dependencies = [
+ "anki-cli",
+ "anki-client-core",
+ "anyhow",
+ "clap",
+ "rpassword",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+]
+
+[[package]]
+name = "anki-client-core"
+version = "1.1.0"
 dependencies = [
  "anki-domain",
  "anyhow",
@@ -106,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anki-domain"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "jiff",
  "pulldown-cmark",
@@ -117,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "anki-embeddings"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fastembed",
@@ -131,10 +143,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "anki-hooks"
-version = "1.0.1"
+name = "anki-full"
+version = "1.1.0"
 dependencies = [
- "anki-client",
+ "anki-cli",
+ "anki-client-core",
+ "anki-server",
+ "anyhow",
+ "clap",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "anki-hooks"
+version = "1.1.0"
+dependencies = [
+ "anki-client-core",
  "anki-domain",
  "anyhow",
  "hex",
@@ -149,9 +176,9 @@ dependencies = [
 
 [[package]]
 name = "anki-mcp"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
- "anki-client",
+ "anki-client-core",
  "anki-domain",
  "anyhow",
  "axum",
@@ -168,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "anki-retrieval"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anki-domain",
  "anki-embeddings",
@@ -185,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "anki-server"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anki-application",
  "anki-domain",
@@ -2501,6 +2528,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fb768b4677f3225ac2d5817e9402bcac0e377ddb2c709013ff1e9728aa46c03"
+dependencies = [
+ "libc",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "rust-embed"
 version = "8.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3414,6 +3462,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.25.22+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
+dependencies = [
+ "indexmap",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3986,6 +4047,9 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "writeable"

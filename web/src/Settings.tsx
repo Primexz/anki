@@ -440,7 +440,7 @@ function AgentContext({ budgets }: { budgets?: ClientBudgets }) {
             ? 'These settings apply to clients sharing the server’s Anki home.'
             : 'This server did not report client budgets. Showing built-in defaults.'}{' '}
           Remote clients have their own settings. Run{' '}
-          <code className="whitespace-nowrap">anki hooks doctor</code> on each client to check.
+          <code className="whitespace-nowrap">anki-client hooks doctor</code> on each client to check.
         </>
       }
     >

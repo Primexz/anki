@@ -8,15 +8,15 @@ use std::{
 };
 use tempfile::Builder;
 
-pub const HELP: &str = "anki hooks install <codex|claude|all> [--recall-only | --stop]
+pub const HELP: &str = "{binary} hooks install <codex|claude|all> [--recall-only | --stop]
   Default: recall and automatic capture.
   Set [automation] mode in config.toml to capture (default) or off.
   --recall-only omits Stop.
   --stop adds a nonblocking reminder to recall without automatic capture.
-anki hooks uninstall <codex|claude|all>
-anki hooks status [codex|claude|all]
-anki hooks doctor [codex|claude|all]
-anki hooks run <codex|claude> [--capture | --stop]  (provider JSON on stdin)";
+{binary} hooks uninstall <codex|claude|all>
+{binary} hooks status [codex|claude|all]
+{binary} hooks doctor [codex|claude|all]
+{binary} hooks run <codex|claude> [--capture | --stop]  (provider JSON on stdin)";
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PreCompact", "Stop"];
 
@@ -217,12 +217,12 @@ fn configure(
     )
 }
 
-pub fn command(args: &[String]) -> Result<Vec<Value>> {
+pub fn command(args: &[String], binary: &str) -> Result<Vec<Value>> {
     let op = match args[0].as_str() {
         "install" => Operation::Install,
         "uninstall" => Operation::Uninstall,
         "status" | "doctor" => Operation::Inspect,
-        _ => bail!("{HELP}"),
+        _ => bail!("{}", HELP.replace("{binary}", binary)),
     };
     let mut target = None;
     let mut mode = Mode::Capture;
@@ -234,7 +234,7 @@ pub fn command(args: &[String]) -> Result<Vec<Value>> {
             }
             "--provider" => continue,
             name if target.is_none() => target = Some(name),
-            _ => bail!("{HELP}"),
+            _ => bail!("{}", HELP.replace("{binary}", binary)),
         }
     }
     let providers: &[Provider] = match target {
@@ -242,7 +242,7 @@ pub fn command(args: &[String]) -> Result<Vec<Value>> {
         Some("claude" | "claude-code") => &[Provider("claude")],
         Some("all" | "both") => &[Provider("codex"), Provider("claude")],
         None if op == Operation::Inspect => &[Provider("codex"), Provider("claude")],
-        _ => bail!("{HELP}"),
+        _ => bail!("{}", HELP.replace("{binary}", binary)),
     };
     let exe = executable()?;
     providers

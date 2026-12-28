@@ -500,8 +500,8 @@ fn capture(home: &Path) {
     assert!(run(&stop, &[]).is_null());
     // The continuation still needs to be able to submit the original ID.
     let reminded = id.parse().unwrap();
-    anki_client::capture::validate_review(home, reminded, home, b"[]").unwrap();
-    anki_client::capture::complete(home, reminded, b"[]").unwrap();
+    anki_client_core::capture::validate_review(home, reminded, home, b"[]").unwrap();
+    anki_client_core::capture::complete(home, reminded, b"[]").unwrap();
 
     // Providers without turn IDs must get a fresh receipt on each prompt,
     // including prompts skipped for recall. A successful empty MCP review
@@ -513,8 +513,8 @@ fn capture(home: &Path) {
     assert_ne!(review_id(&next), id);
     assert!(!context(&next).contains("thanks"));
     let completed = review_id(&next).parse().unwrap();
-    anki_client::capture::validate_review(home, completed, home, b"[]").unwrap();
-    anki_client::capture::complete(home, completed, b"[]").unwrap();
+    anki_client_core::capture::validate_review(home, completed, home, b"[]").unwrap();
+    anki_client_core::capture::complete(home, completed, b"[]").unwrap();
     assert!(run(&stop, &[]).is_null());
     let fresh = run(&prompt, &online);
     assert_ne!(review_id(&fresh), review_id(&next));
@@ -686,7 +686,7 @@ fn reversed_recall_responses(home: &Path) {
 }
 
 fn capture_only(home: &Path) {
-    use anki_client::capture::{complete, validate_review};
+    use anki_client_core::capture::{complete, validate_review};
 
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.local_addr().unwrap());
@@ -816,7 +816,10 @@ fn main() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(anki_hooks::run(env::args().skip(1).collect()))
+            .block_on(anki_hooks::run(
+                anki_client_core::Profile::Full,
+                env::args().skip(1).collect(),
+            ))
             .unwrap();
         return;
     }

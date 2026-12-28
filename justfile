@@ -1,10 +1,18 @@
-# Build the standalone executable at target/release/anki.
-build: _web
-    cargo build --locked --release --bin anki
+# Build both releases.
+build: build-client build-full
 
-# Install Anki in ~/.local/bin.
-install: _web
-    cargo install --locked --path crates/anki --root "$HOME/.local"
+# No Node, web assets or inference runtime required.
+build-client:
+    cargo build --locked --release -p anki-client
+
+# Embed the web UI and local embedding support.
+build-full: _web
+    cargo build --locked --release -p anki-full --features semantic
+
+# Install both executables in ~/.local/bin.
+install: build
+    install -d "$HOME/.local/bin"
+    install -m 755 target/release/anki-client target/release/anki-full "$HOME/.local/bin/"
 
 # Set and verify the release version without committing or tagging.
 bump version:

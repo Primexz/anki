@@ -15,9 +15,9 @@ OWNER = object()
 
 
 def binary():
-    path = Path(os.environ.get("ANKI_BIN", ROOT / "target/debug/anki")).resolve()
+    path = Path(os.environ.get("ANKI_BIN", ROOT / "target/debug/anki-full")).resolve()
     if not path.is_file() or not os.access(path, os.X_OK):
-        raise FileNotFoundError(f"Build anki first or set ANKI_BIN (missing {path})")
+        raise FileNotFoundError(f"Build anki-full first or set ANKI_BIN (missing {path})")
     return path
 
 

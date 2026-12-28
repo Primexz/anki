@@ -3,7 +3,7 @@ mod capture;
 mod input;
 mod output;
 
-use anki_client::{AutomationMode, Client, Config, McpConfig};
+use anki_client_core::{AutomationMode, Client, Config, McpConfig};
 use anyhow::{Context, Result, ensure};
 use input::*;
 use rmcp::{
@@ -21,10 +21,10 @@ use std::{
 };
 use url::form_urlencoded;
 
-pub async fn run() -> Result<()> {
+pub async fn run(home: PathBuf) -> Result<()> {
     let server = Anki::new(
-        Client::new(true)?,
-        anki_client::home()?,
+        Client::from_home(&home, true)?,
+        home,
         std::env::current_dir()?,
     )?;
     server.serve(stdio()).await?.waiting().await?;
@@ -45,7 +45,7 @@ fn resolve_project(cwd: &Path, explicit: Option<String>) -> Result<Option<String
     if explicit.is_some() {
         return Ok(explicit);
     }
-    anki_client::project_in(cwd).map_err(|_| anyhow::anyhow!("Invalid local project link"))
+    anki_client_core::project_in(cwd).map_err(|_| anyhow::anyhow!("Invalid local project link"))
 }
 
 fn memory_path(id: &str) -> Result<String> {
@@ -89,7 +89,7 @@ fn respond(result: Result<Value>, cap: usize) -> CallToolResult {
 impl Anki {
     fn new(client: Client, home: PathBuf, cwd: PathBuf) -> Result<Self> {
         resolve_project(&cwd, None)?;
-        let automation = anki_client::capture::mode(&home)?;
+        let automation = anki_client_core::capture::mode(&home)?;
         let mut tool_router = Self::tool_router();
         let settings = Config::load(&home)?.mcp;
         // Match the advertised schema to this MCP server's effective limits.
@@ -143,7 +143,7 @@ impl Anki {
             if let Some(id) = resolve_project(&self.cwd, None)? {
                 body["project"] = json!(id);
             } else if self.capture_allowed()
-                && let Some(name) = anki_client::capture::project_name(&self.cwd)?
+                && let Some(name) = anki_client_core::capture::project_name(&self.cwd)?
             {
                 body.as_object_mut().unwrap().remove("all_projects");
                 body["project_name"] = json!(name);
@@ -164,7 +164,7 @@ impl Anki {
             scoped["budget"] = json!((cap / 3 + extra).min(anki_domain::MAX_TOKEN_BUDGET));
             match send(scoped).await {
                 Ok(mut response) => {
-                    anki_client::git::annotate_in_order(
+                    anki_client_core::git::annotate_in_order(
                         &self.cwd,
                         &mut response,
                         Instant::now() + Duration::from_millis(200),
@@ -172,13 +172,13 @@ impl Anki {
                     let query = body["query"].as_str().unwrap_or_default();
                     let mut page = output::scoped_search(response, query, limit, cap)?;
                     // A checkout warning must never push a hit off the page.
-                    anki_client::git::rerank(&mut page);
+                    anki_client_core::git::rerank(&mut page);
                     return Ok(page);
                 }
                 // Retry older servers with the original budget, scope and filters.
                 Err(err)
                     if err
-                        .downcast_ref::<anki_client::ApiError>()
+                        .downcast_ref::<anki_client_core::ApiError>()
                         .is_some_and(|e| e.code == "invalid_request") =>
                 {
                     body.as_object_mut().unwrap().remove("include_references");
@@ -247,7 +247,7 @@ impl Anki {
         Parameters(args): Parameters<Automatic<Capture>>,
     ) -> CallToolResult {
         let result = self.capture(args.0).await.map_err(|err| {
-            if let Some(expired) = err.downcast_ref::<anki_client::capture::ReviewExpired>() {
+            if let Some(expired) = err.downcast_ref::<anki_client_core::capture::ReviewExpired>() {
                 anyhow::anyhow!("{expired}")
             } else {
                 anyhow::anyhow!("Capture unavailable or invalid. Continue the task.")
@@ -528,7 +528,7 @@ impl Anki {
             .map_err(|err| {
                 if !preview
                     && err
-                        .downcast_ref::<anki_client::ApiError>()
+                        .downcast_ref::<anki_client_core::ApiError>()
                         .is_some_and(|e| {
                             matches!(
                                 e.code.as_str(),

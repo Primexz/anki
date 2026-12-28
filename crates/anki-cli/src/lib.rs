@@ -1,24 +1,31 @@
 mod args;
 mod git;
-mod local;
+pub mod local;
 mod memory;
 
-use anki_client::{ApiError, Client, Config, home, project_in, segment, server_bind};
+use anki_client_core::{ApiError, Client, Config, Profile, project_in, segment};
 use anyhow::{Context, Result, ensure};
-use args::{Cli, Command};
-use clap::{CommandFactory, Parser};
+use args::Cli;
+pub use args::Command;
+use clap::{CommandFactory, FromArgMatches, Subcommand};
 use memory::{omit_null, revision, text};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
     io::{self, IsTerminal, Write},
     path::Path,
     process::ExitCode,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+pub async fn execute<C: Subcommand>(
+    profile: Profile,
+    run: impl AsyncFnOnce(C) -> Result<Option<Value>>,
+) -> ExitCode {
+    let cli = match Cli::<C>::command()
+        .name(profile.name())
+        .try_get_matches()
+        .and_then(|mut matches| Cli::<C>::from_arg_matches_mut(&mut matches))
+    {
         Ok(cli) => cli,
         Err(e) if e.use_stderr() && env::args_os().any(|arg| arg == "--json") => {
             eprintln!(
@@ -51,7 +58,8 @@ async fn main() -> ExitCode {
                 eprintln!("{}", json!({"error":{"code":code,"message":message}}));
             } else {
                 eprintln!(
-                    "anki: {}",
+                    "{}: {}",
+                    profile.name(),
                     terminal_safe(format!("{e:#}"), io::stderr().is_terminal())
                 );
             }
@@ -98,41 +106,31 @@ fn terminal_safe(text: String, terminal: bool) -> String {
     safe
 }
 
-async fn restore(path: &Path) -> Result<Value> {
-    let dir = home()?;
-    anki_server::restore(&dir, path).await?;
-    Ok(json!({"restored":path,"home":dir}))
-}
-
-async fn run(command: Command) -> Result<Option<Value>> {
+pub async fn run<C: Subcommand>(profile: Profile, command: Command) -> Result<Option<Value>> {
     use Command::*;
     let output = match command {
-        Init => local::init(&home()?).await?,
-        Serve { bind } => {
-            let dir = home()?;
-            let address = server_bind(&dir, bind)?;
-            anki_server::serve(dir, address).await?;
-            return Ok(None);
-        }
-        Command::Backup(args::Backup::Restore { path }) => restore(&path).await?,
-        Restore { target, from: None }
-            if target.revision.is_none() && target.id.ends_with(".db") =>
-        {
-            restore(Path::new(&target.id)).await?
-        }
         Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "anki", &mut io::stdout());
+            clap_complete::generate(
+                shell,
+                &mut Cli::<C>::command().name(profile.name()),
+                profile.name(),
+                &mut io::stdout(),
+            );
             return Ok(None);
         }
         Mcp => {
-            anki_mcp::run().await?;
+            anki_mcp::run(profile.home()?).await?;
             return Ok(None);
         }
         Hooks { args } => {
-            anki_hooks::run(args).await?;
+            anki_hooks::run(profile, args).await?;
             return Ok(None);
         }
-        command => remote(&Client::new(false)?, command).await?,
+        command => {
+            let dir = profile.home()?;
+            let client = Client::from_home(&dir, profile == Profile::Client)?;
+            remote(&client, &dir, command).await?
+        }
     };
     Ok(Some(output))
 }
@@ -147,11 +145,10 @@ async fn fetch(client: &Client, path: &str, params: Value) -> Result<Value> {
         .await
 }
 
-async fn remote(client: &Client, command: Command) -> Result<Value> {
+async fn remote(client: &Client, dir: &Path, command: Command) -> Result<Value> {
     use Command::*;
     match command {
         Project(action) => local::project(client, action).await,
-        Token(action) => local::token(client, action).await,
         Remember {
             fields,
             idempotency_key,
@@ -272,8 +269,7 @@ async fn remote(client: &Client, command: Command) -> Result<Value> {
         }
         Status => client.request("GET", "/status", None, None).await,
         Doctor => {
-            let dir = home()?;
-            let config = Config::load(&dir)?;
+            let config = Config::load(dir)?;
             let project = project_in(&env::current_dir()?)?;
             let server = client.request("GET", "/status", None, None).await?;
             ensure!(server["api_version"] == "1.0", "incompatible API version");
@@ -290,76 +286,10 @@ async fn remote(client: &Client, command: Command) -> Result<Value> {
             }
             Ok(json!({
               "ok":true,"home":dir,"project":project,
-              "server":server, "budgets":config.budgets(), "agent_configured":Client::new(true).is_ok()
+              "server":server, "budgets":config.budgets(), "agent_configured":Client::from_home(dir, true).is_ok()
             }))
         }
-        Command::Backup(action) => {
-            let body = match action {
-                args::Backup::Create => json!({"action":"create"}),
-                args::Backup::Verify { path } => json!({"action":"verify","path":path}),
-                args::Backup::Restore { .. } => unreachable!(),
-            };
-            client
-                .request("POST", "/admin/backup", Some(body), None)
-                .await
-        }
-        Reindex => {
-            client
-                .request("POST", "/admin/reindex", Some(json!({})), None)
-                .await
-        }
-        Maintenance { action } => {
-            if action == "status" {
-                client
-                    .request("GET", "/admin/maintenance", None, None)
-                    .await
-            } else {
-                client
-                    .request(
-                        "POST",
-                        &format!("/admin/maintenance/{}", segment(&action)?),
-                        Some(json!({})),
-                        None,
-                    )
-                    .await
-            }
-        }
-        Embeddings { action } => {
-            if action == "status" {
-                client.request("GET", "/admin/embeddings", None, None).await
-            } else {
-                client
-                    .request(
-                        "POST",
-                        &format!("/admin/embeddings/{}", segment(&action)?),
-                        Some(json!({})),
-                        None,
-                    )
-                    .await
-            }
-        }
-        Export { path, output } => {
-            let data = client.request("GET", "/admin/export", None, None).await?;
-            if let Some(path) = path.or(output).filter(|p| p != Path::new("-")) {
-                local::write_new(&path, &serde_json::to_vec(&data)?)?;
-                Ok(json!({"path":path}))
-            } else {
-                Ok(data)
-            }
-        }
-        Import { path } => {
-            let data: Value = if path == Path::new("-") {
-                serde_json::from_reader(io::stdin().lock())?
-            } else {
-                serde_json::from_reader(io::BufReader::new(
-                    fs::File::open(&path).with_context(|| path.display().to_string())?,
-                ))?
-            };
-            client
-                .request("POST", "/admin/import", Some(data), None)
-                .await
-        }
-        Init | Serve { .. } | Mcp | Hooks { .. } | Completions { .. } => unreachable!(),
+        Mcp | Hooks { .. } | Completions { .. } => unreachable!(),
     }
 }
 

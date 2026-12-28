@@ -30,7 +30,7 @@ async fn fixture_mode(
     let cwd = dir.path().join("Demo").join("src");
     fs::create_dir_all(&cwd).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = anki_client::Client::connect(
+    let client = anki_client_core::Client::connect(
         &format!("http://{}", listener.local_addr().unwrap()),
         "fixture",
     )
@@ -330,7 +330,7 @@ async fn only_default_scoped_reads_can_annotate_and_legacy_servers_keep_the_scop
 #[tokio::test]
 async fn remote_git_metadata_requires_explicit_opt_in_even_after_config_changes() {
     let (_dir, mut server, _) = fixture(vec![]).await;
-    server.client = anki_client::Client::connect("https://remote.invalid", "fixture").unwrap();
+    server.client = anki_client_core::Client::connect("https://remote.invalid", "fixture").unwrap();
     assert!(!server.identifiers_allowed());
     git_repo(server.cwd.parent().unwrap());
     let query = serde_json::from_value(json!({"query":"style"})).unwrap();
@@ -422,7 +422,7 @@ async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
         );
     }
     let mut remote = server.clone();
-    remote.client = anki_client::Client::connect("https://remote.invalid", "fixture").unwrap();
+    remote.client = anki_client_core::Client::connect("https://remote.invalid", "fixture").unwrap();
     assert!(!remote.enrich_references(&mut full, &[]).unwrap());
     assert!(server.enrich_references(&mut full, &[]).unwrap());
     for (index, memory) in full.memories.iter().enumerate() {

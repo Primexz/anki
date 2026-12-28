@@ -1,0 +1,3 @@
+anki-full usr/bin
+debian/anki-full.service usr/lib/systemd/system
+THIRD-PARTY-NOTICES.txt usr/share/doc/primexz-anki-full

@@ -30,6 +30,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake libssl-dev pkg-config build-essential debhelper dpkg-dev binutils
+      - name: Build the standalone client without web assets
+        run: |
+          cargo build --locked -p anki-client
+          cargo tree --locked -p anki-client -e normal --prefix none > "$RUNNER_TEMP/client-deps"
+          if grep -E '^(anki-(server|application|retrieval|embeddings)|sqlx[^ ]*|libsqlite3-sys|fastembed|ort(-sys)?) ' "$RUNNER_TEMP/client-deps"; then
+            exit 1
+          fi
       - name: Build assets before compiling the server
         working-directory: web
         run: |
@@ -44,28 +51,28 @@ jobs:
       - run: python3 -B -m unittest discover -s docs/evaluation -v
       - name: Run Python tests against the debug binary
         run: |
-          cargo build --locked --bin anki
-          ANKI_BIN="$PWD/target/debug/anki" python3 -B -m unittest discover -s tests -v
-      - name: Build and test the native Debian package with the debug executable
+          cargo build --locked -p anki-full
+          ANKI_BIN="$PWD/target/debug/anki-full" python3 -B -m unittest discover -s tests -v
+      - name: Build and test both Debian packages with the debug executables
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           out="$(mktemp -d)"
-          bash deploy/debian/build.sh "$version" "$PWD/target/debug/anki" "$PWD/web/dist/THIRD-PARTY-NOTICES.txt" "$out"
-          bash tests/debian.sh "$out/primexz-anki_${version}_$(dpkg --print-architecture).deb"
+          bash deploy/debian/build.sh "$version" "$PWD/target/debug/anki-full" "$PWD/target/debug/anki-client" "$PWD/web/dist/THIRD-PARTY-NOTICES.txt" "$out"
+          bash tests/debian.sh "$out/primexz-anki-full_${version}_$(dpkg --print-architecture).deb"
       - name: Test web UI
         working-directory: web
         run: |
           npx --no-install playwright install --with-deps chromium
-          export ANKI_TEST_BINARY="$GITHUB_WORKSPACE/target/debug/anki"
+          export ANKI_TEST_BINARY="$GITHUB_WORKSPACE/target/debug/anki-full"
           test -x "$ANKI_TEST_BINARY"
           npm test
       - name: Check the default and lightweight builds without installing a model
         run: |
           for expected in true false; do
             if [[ "$expected" == false ]]; then
-              cargo build --locked -p anki --bin anki --no-default-features
+              cargo build --locked -p anki-full --no-default-features
             fi
-            ANKI_BIN="$PWD/target/debug/anki" PYTHONPATH=tests python3 -B - "$expected" <<'PY'
+            ANKI_BIN="$PWD/target/debug/anki-full" PYTHONPATH=tests python3 -B - "$expected" <<'PY'
           import sys
           from anki_lab import Instance
           with Instance() as lab:
@@ -97,7 +104,6 @@ jobs:
       COMPOSE_FILE: deploy/compose.yaml:deploy/compose.build.yaml
       COMPOSE_PROJECT_NAME: anki-smoke
       ANKI_HOST: anki.example.org
-      ANKI_SEMANTIC: ${{ vars.ANKI_RELEASE_SEMANTIC || 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -118,8 +124,8 @@ jobs:
           docker compose up --wait --wait-timeout 120
           test "$(docker compose exec -T anki id -u)" = 10001
           curl -fsS http://127.0.0.1:7391/ | grep -q 'id="root"'
-          docker compose exec -T -w /tmp anki anki project init smoke
+          docker compose exec -T -w /tmp anki anki-full project init smoke
           docker compose up --force-recreate --wait --wait-timeout 120
-          docker compose exec -T anki anki project list | grep -q smoke
+          docker compose exec -T anki anki-full project list | grep -q smoke
       - if: always()
         run: docker compose down --volumes

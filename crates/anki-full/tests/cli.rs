@@ -10,7 +10,7 @@ use std::{
 };
 
 fn isolated_command(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_anki"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_anki-full"));
     command
         .env_clear()
         .env("PATH", env::var_os("PATH").unwrap())

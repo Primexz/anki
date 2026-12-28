@@ -1,5 +1,5 @@
 //! Local-only reference processing. No file contents leave this module.
-use anki_client::Reference;
+use anki_client_core::Reference;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -9,8 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use anki_client::git::branch;
-use anki_client::git::{commit, open_inside, root, safe_path};
+pub use anki_client_core::git::branch;
+use anki_client_core::git::{commit, open_inside, root, safe_path};
 
 fn digest(mut file: &File) -> Result<String> {
     let mut sha = Sha256::new();
@@ -82,7 +82,7 @@ pub fn references(
 }
 
 pub fn verify(id: &str, refs: &[Reference]) -> Result<Value> {
-    Ok(anki_client::git::verify(&root()?, id, refs))
+    Ok(anki_client_core::git::verify(&root()?, id, refs))
 }
 
 #[cfg(test)]
@@ -139,7 +139,9 @@ mod tests {
             ..Default::default()
         };
         let verify = |r: &Reference| {
-            anki_client::git::verify(&root,"fixture",std::slice::from_ref(r))["references"][0]["issues"].clone()
+            anki_client_core::git::verify(&root, "fixture", std::slice::from_ref(r))["references"]
+                [0]["issues"]
+                .clone()
         };
         assert_eq!(verify(&reference), serde_json::json!([]));
         fs::write(root.join("src"), "changed")?;

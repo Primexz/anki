@@ -13,7 +13,7 @@ const dockerSetup = String.raw`docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.0.1`
+  ghcr.io/primexz/anki:v1.1.0`
 const agents = [
   { id: 'codex', label: 'Codex', mcp: 'codex mcp add' },
   { id: 'claude', label: 'Claude Code', mcp: 'claude mcp add --transport stdio --scope user' },
@@ -23,12 +23,16 @@ const agents = [
   <div>
     <h2 id="start-heading">Quickstart</h2>
     <fieldset>
-      <legend>Local agent setup</legend>
+      <legend>Anki Client · Existing server</legend>
+      <label><input type="radio" name="install" value="client" /> Remote client</label>
+    </fieldset>
+    <fieldset>
+      <legend>Anki Full · Local server</legend>
       <label><input type="radio" name="install" value="brew" checked /> Homebrew</label>
       <label><input type="radio" name="install" value="cargo" /> Cargo</label>
     </fieldset>
     <fieldset>
-      <legend>Server only</legend>
+      <legend>Anki Full · Hosted server</legend>
       <label><input type="radio" name="install" value="docker" /> Docker</label>
       <label><input type="radio" name="install" value="deb" /> Debian / Ubuntu</label>
     </fieldset>
@@ -39,25 +43,42 @@ const agents = [
       ))}
     </fieldset>
   </div>
-  <div class="steps local">
+  <div class="steps client">
+    <h3>Connect to your server</h3>
+    <p>Ask the server owner for an <a href={`${deploy}#agent-clients`}>agent token</a>. Replace the example URL, then paste the token at the prompt.</p>
+    <Command label="Copy client install command">brew install primexz/tap/anki-client</Command>
+    <p>On Linux you can also install the <a href={`${deploy}#debian-and-ubuntu`}>client Debian package</a>.</p>
+    <Command label="Copy connection command">anki-client connect https://memory.example.org</Command>
+    <h3>Connect your agent</h3>
+    {agents.map(({ id, label, mcp }) => (
+      <div class={id}>
+        <Command label={`Copy ${label} client setup commands`}>{[
+          `${mcp} anki -- "$(command -v anki-client)" mcp`,
+          `anki-client hooks install ${id}`,
+        ].join('\n')}</Command>
+      </div>
+    ))}
+    <p>Restart your agent and run <code>anki-client hooks doctor</code>.</p>
+  </div>
+  <div class="steps local full">
     <h3>Install and start the server</h3>
     <div class="brew">
       <Command label="Copy Homebrew setup commands">{homebrewSetup}</Command>
       <p>Run these commands once without <code>sudo</code>. Homebrew starts Anki in the background immediately and at each login.</p>
     </div>
     <div class="cargo">
-      <Command label="Copy Cargo setup commands">{`cargo install --locked --git ${repo}.git anki\nanki init && anki serve`}</Command>
-      <p>Leave this terminal open. On later starts, run <code>anki serve</code>. The Cargo install omits the web UI. To include it, <a href={`${repo}/blob/master/CONTRIBUTING.md#build-from-source`}>build from source</a>.</p>
+      <Command label="Copy Cargo setup commands">{`cargo install --locked --git ${repo}.git anki-full\nanki-full init && anki-full serve`}</Command>
+      <p>Leave this terminal open. On later starts, run <code>anki-full serve</code>. The Cargo install omits the web UI. To include it, <a href={`${repo}/blob/master/CONTRIBUTING.md#build-from-source`}>build from source</a>.</p>
     </div>
     <h3>Connect your agent</h3>
     <p><span class="cargo">Open a second terminal. </span>Run these commands in your project root. Only create a token for a trusted agent. It can read and edit all projects.</p>
     {agents.map(({ id, label, mcp }) => (
       <div class={id}>
         <Command label={`Copy ${label} setup commands`}>{[
-          'anki token create coding-agent --save',
-          'anki project init',
-          `${mcp} anki -- "$(command -v anki)" mcp`,
-          `anki hooks install ${id}`,
+          'anki-full token create coding-agent --save',
+          'anki-full project init',
+          `${mcp} anki -- "$(command -v anki-full)" mcp`,
+          `anki-full hooks install ${id}`,
         ].join('\n')}</Command>
       </div>
     ))}
@@ -69,16 +90,16 @@ const agents = [
       <Command label="Copy Docker run command">{dockerSetup}</Command>
       <p>Docker pulls the amd64 or arm64 image and keeps your data in the <code>anki-data</code> volume. <a href={`${deploy}#docker-compose`}>Compose and HTTPS <Icon name="external" size={15} /></a></p>
       <h3>Check the server</h3>
-      <Command label="Copy Docker status command">docker exec anki anki status</Command>
+      <Command label="Copy Docker status command">docker exec anki anki-full status</Command>
       <p>To sign in at <code>127.0.0.1:7391</code>, run <code>docker exec anki cat /var/lib/anki/owner.token</code> in a private terminal.</p>
     </div>
     <div class="deb">
       <h3>Install the systemd service</h3>
-      <p>On Debian 13 or Ubuntu 24.04+, choose a <a href={`${repo}/releases`}>GitHub release</a> with <code>primexz-anki_VERSION_ARCH.deb</code> for amd64 or arm64.</p>
+      <p>On Debian 13 or Ubuntu 24.04+, choose a <a href={`${repo}/releases`}>GitHub release</a> with <code>primexz-anki-full_VERSION_ARCH.deb</code> for amd64 or arm64.</p>
       <p><a href={`${deploy}#debian-and-ubuntu`}>Verify the signature and checksum, then install with apt <Icon name="arrow" size={15} /></a></p>
       <h3>Check the server</h3>
-      <Command label="Copy service and listener checks">{`systemctl is-active anki.service
-systemctl show -p MainPID anki.service
+      <Command label="Copy service and listener checks">{`systemctl is-active anki-full.service
+systemctl show -p MainPID anki-full.service
 sudo ss -ltnp 'sport = :7391'`}</Command>
       <p>Before signing in or using the CLI, <a href={`${deploy}#check-the-service`}>check the service</a>. It must be active and its <code>MainPID</code> must match the only listener on <code>127.0.0.1:7391</code>.</p>
     </div>
@@ -110,6 +131,8 @@ sudo ss -ltnp 'sport = :7391'`}</Command>
   input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   label:has(:checked) { color: var(--mint); background: #73edc90c; border-color: #73edc98c; }
   label:has(:focus-visible) { outline: 2px solid var(--mint); outline-offset: 3px; }
+  section:not(:has([value="client"]:checked)) .client,
+  section:has([value="client"]:checked) :is(.full, .server),
   section:has([value="brew"]:checked) :is(.cargo, .server),
   section:has([value="cargo"]:checked) :is(.brew, .server),
   section:has([value="docker"]:checked) :is(.local, .deb),

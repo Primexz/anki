@@ -10,8 +10,8 @@ ReadWritePaths=/var/lib/anki
 WorkingDirectory=/var/lib/anki
 Environment=ANKI_HOME=/var/lib/anki
 UMask=0077
-ExecStartPre=/bin/sh -ec 'test -e config.toml || exec /usr/bin/primexz-anki init'
-ExecStart=/usr/bin/primexz-anki serve
+ExecStartPre=/bin/sh -ec 'test -e config.toml || exec /usr/bin/anki-full init'
+ExecStart=/usr/bin/anki-full serve
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes

@@ -102,6 +102,7 @@ pub(super) fn sensitive(path: &str) -> bool {
         ".docker",
         ".config",
         ".anki",
+        ".anki-client",
         ".anki.toml",
         ".htpasswd",
         "kubeconfig",

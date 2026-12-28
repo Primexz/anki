@@ -431,7 +431,7 @@ test('graph and browse show saved references and only copy a safe local check', 
   const memories = [memory, unsafe, plain]
   const inspector = page.getByRole('complementary', { name: 'Memory details' })
   const copy = inspector.getByRole('button', { name: 'Copy verification command' })
-  const command = 'anki verify ' + memory.id
+  const command = 'anki-client verify ' + memory.id
   const writes: string[] = []
   try {
     await page.exposeFunction('recordCopy', (text: string) => writes.push(text))
@@ -481,7 +481,7 @@ test('graph and browse show saved references and only copy a safe local check', 
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: unsafe.title }).click()
     await expect(inspector.getByText(ref.path)).toBeVisible()
-    await expect(inspector).not.toContainText('anki verify')
+    await expect(inspector).not.toContainText('anki-client verify')
     await expect(copy).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: plain.title }).click()
@@ -540,8 +540,8 @@ test('expired sessions clear the workspace, errors remain actionable', async ({ 
 })
 
 test('real owner session, graph and maintenance', async ({ page }) => {
-  const exe = resolve(process.env.ANKI_TEST_BINARY || '../target/debug/anki')
-  test.skip(!existsSync(exe), 'Build the anki debug binary for the live smoke test')
+  const exe = resolve(process.env.ANKI_TEST_BINARY || '../target/debug/anki-full')
+  test.skip(!existsSync(exe), 'Build the anki-full debug binary for the live smoke test')
   const home = mkdtempSync(resolve('test-results', 'home-'))
   const env = { ANKI_HOME: home, HOME: home, PATH: process.env.PATH }
   const address = '127.0.0.1:' + (await port())
@@ -1082,7 +1082,7 @@ test('server health and partial owner settings update', async ({ page }) => {
     const context = page.getByRole('region', { name: 'Agent context' })
     const values = context.locator('dd')
     await expect(context).toContainText('This server did not report client budgets.')
-    await expect(context).toContainText('anki hooks doctor')
+    await expect(context).toContainText('anki-client hooks doctor')
     await expect(context.locator('input')).toHaveCount(0)
     await expect(values).toHaveText([
       '1,000 tokens Built-in default',

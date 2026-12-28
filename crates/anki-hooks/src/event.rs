@@ -1,5 +1,7 @@
 use crate::{Mode, query, state};
-use anki_client::{Client, HooksConfig as Settings, MAX_TOKEN_BUDGET, capture, capture::Reminder};
+use anki_client_core::{
+    Client, HooksConfig as Settings, MAX_TOKEN_BUDGET, capture, capture::Reminder,
+};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -169,7 +171,9 @@ fn recalled_context(
                 min_text = shown.saturating_add(growth);
             }
             ensure!(
-                anki_client::segment(&hit.id).is_ok() && hit.id.len() <= 128 && hit.revision > 0,
+                anki_client_core::segment(&hit.id).is_ok()
+                    && hit.id.len() <= 128
+                    && hit.revision > 0,
                 "invalid memory"
             );
             let line = hit.header();
@@ -242,7 +246,7 @@ async fn recall(client: &Client, body: &Value) -> Result<(Value, bool)> {
         Err(err)
             if check
                 && err
-                    .downcast_ref::<anki_client::ApiError>()
+                    .downcast_ref::<anki_client_core::ApiError>()
                     .is_some_and(|e| e.code == "invalid_request") =>
         {
             let mut legacy = body.clone();
@@ -291,7 +295,7 @@ fn checked_response(
     let now = Instant::now();
     let until = (deadline - OUTPUT_RESERVE).min(now + CHECKOUT_WINDOW);
     if check && now < until {
-        anki_client::git::annotate(cwd, &mut response, until.into_std());
+        anki_client_core::git::annotate(cwd, &mut response, until.into_std());
     } else if let Some(rows) = response.get_mut("results").and_then(Value::as_array_mut) {
         for hit in rows.iter_mut().filter_map(Value::as_object_mut) {
             hit.remove("checkout");
@@ -420,7 +424,7 @@ pub async fn handle(
     } else {
         None
     };
-    let client = Client::new(true)?;
+    let client = Client::from_home(home, true)?;
     let scope = if client.is_loopback() {
         "local"
     } else {
@@ -521,7 +525,7 @@ fn recall_body(query: &str, budget: usize, cwd: &Path, allow_name: bool) -> Resu
     if query.is_empty() {
         body["startup"] = json!(true);
     }
-    if let Some(project) = anki_client::project_in(cwd)? {
+    if let Some(project) = anki_client_core::project_in(cwd)? {
         body["project"] = json!(project);
     } else if allow_name && let Some(name) = capture::project_name(cwd)? {
         body["project_name"] = json!(name);
@@ -806,7 +810,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
         fs::write(&config, "[client]\nurl='http://127.0.0.1:7391'").unwrap();
-        let settings = anki_client::Config::load(home.path()).unwrap().hooks;
+        let settings = anki_client_core::Config::load(home.path()).unwrap().hooks;
         let prompt = "Please debug auth.refresh_token repo diff";
         let local = Client::connect("http://[::1]:7391", "fixture").unwrap();
         assert_eq!(
@@ -814,7 +818,7 @@ mod tests {
             "auth.refresh_token debug diff repo"
         );
         fs::write(&config, "[client]\nurl='https://localhost.service.test'").unwrap();
-        let endpoint = anki_client::Config::load(home.path())
+        let endpoint = anki_client_core::Config::load(home.path())
             .unwrap()
             .client
             .url

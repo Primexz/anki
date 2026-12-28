@@ -2,7 +2,7 @@ use crate::{
     Anki,
     input::{Automatic, Capture, CaptureImportance, CaptureKind},
 };
-use anki_client::{ApiError, AutomationMode, capture};
+use anki_client_core::{ApiError, AutomationMode, capture};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use uuid::Uuid;
 // word-boundary checks, so check the suffixes too.
 fn valid_id(id: &str) -> bool {
     id.len() <= 128
-        && anki_client::segment(id).is_ok()
+        && anki_client_core::segment(id).is_ok()
         && anki_domain::validate_capture("Identifier", id).is_ok()
         && id.match_indices('_').all(|(i, _)| {
             let suffix = &id[i + 1..];
@@ -72,7 +72,7 @@ impl Anki {
         if let Some(id) = args.review_id {
             capture::enrich_review(&self.home, id, &self.cwd, batch, &mut refs)?;
         } else {
-            anki_client::git::enrich(&self.cwd, &mut refs);
+            anki_client_core::git::enrich(&self.cwd, &mut refs);
         }
         let mut remaining = refs.as_slice();
         let mut enriched = false;
@@ -112,7 +112,7 @@ impl Anki {
             .iter()
             .any(|m| !matches!(m.kind, CaptureKind::Preference))
         {
-            if let Some(id) = anki_client::project_in(&self.cwd)? {
+            if let Some(id) = anki_client_core::project_in(&self.cwd)? {
                 ensure!(valid_id(&id), "Invalid project");
                 body["project_id"] = json!(id);
             } else {

@@ -512,7 +512,7 @@ function ReferenceField({ field, value }: { field: keyof Reference; value?: stri
 function VerifyCommand({ id }: { id: string }) {
   const [message, setMessage] = useState('')
   if (!/^mem_[a-zA-Z0-9_-]+$/.test(id)) return null
-  const command = 'anki verify ' + id
+  const command = 'anki-client verify ' + id
   async function copy() {
     try {
       await navigator.clipboard.writeText(command)

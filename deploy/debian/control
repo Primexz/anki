@@ -6,9 +6,16 @@ Build-Depends: debhelper-compat (= 13), binutils
 Rules-Requires-Root: no
 Homepage: https://github.com/Primexz/anki
 
-Package: primexz-anki
+Package: primexz-anki-full
+Conflicts: primexz-anki
 Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, adduser, ca-certificates
 Description: persistent memory for coding agents
  Anki stores and retrieves project knowledge for coding agents. This
  package includes the command-line client, MCP server and local web service.
+
+Package: primexz-anki-client
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, ca-certificates
+Description: Anki remote client for coding agents
+ Connect to a memory server using the CLI, MCP or coding agent hooks.

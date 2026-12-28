@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-anki-client.workspace = true
+anki-client-core.workspace = true
 anki-domain.workspace = true
 anyhow.workspace = true
 reqwest.workspace = true

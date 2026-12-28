@@ -4,7 +4,7 @@ mod install;
 mod query;
 mod state;
 
-use anki_client::{AutomationMode, Client, Config, capture, home};
+use anki_client_core::{AutomationMode, Client, Config, Profile, capture};
 use anyhow::{Result, ensure};
 use event::Event;
 use serde_json::{Value, json};
@@ -31,8 +31,8 @@ fn input(reader: impl Read) -> Result<Event> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn worker(provider: &str, mode: Mode, start: Instant) -> Result<Option<Value>> {
-    let home = home()?;
+fn worker(profile: Profile, provider: &str, mode: Mode, start: Instant) -> Result<Option<Value>> {
+    let home = profile.home()?;
     let settings = Config::load(&home)?.hooks;
     let deadline = start + event::duration(&settings);
     let event = input(std::io::stdin().lock())?;
@@ -58,15 +58,20 @@ fn worker(provider: &str, mode: Mode, start: Instant) -> Result<Option<Value>> {
     result?
 }
 
-async fn process(provider: String, mode: Mode, start: Instant) -> Result<Option<Value>> {
+async fn process(
+    profile: Profile,
+    provider: String,
+    mode: Mode,
+    start: Instant,
+) -> Result<Option<Value>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
-        let _ = tx.send(worker(&provider, mode, start));
+        let _ = tx.send(worker(profile, &provider, mode, start));
     })?;
     rx.await?
 }
 
-pub async fn run(args: Vec<String>) -> Result<()> {
+pub async fn run(profile: Profile, args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("run") => {
             let start = Instant::now();
@@ -79,30 +84,35 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 [flag] if flag == "--capture" => Mode::Capture,
                 _ => return Ok(()),
             };
-            if let Ok(Ok(Some(message))) =
-                timeout_at(start + DEADLINE, process(provider.to_owned(), mode, start)).await
+            if let Ok(Ok(Some(message))) = timeout_at(
+                start + DEADLINE,
+                process(profile, provider.to_owned(), mode, start),
+            )
+            .await
                 && start.elapsed() < DEADLINE
             {
                 let _ = writeln!(std::io::stdout().lock(), "{message}");
             }
         }
-        None | Some("-h" | "--help" | "help") => println!("{}", install::HELP),
+        None | Some("-h" | "--help" | "help") => {
+            println!("{}", install::HELP.replace("{binary}", profile.name()))
+        }
         Some(action) => {
-            let providers = install::command(&args)?;
+            let providers = install::command(&args, profile.name())?;
             let mut report = json!({"providers":providers});
             if matches!(action, "status" | "doctor") {
-                let mode = capture::mode(&home()?)?;
+                let mode = capture::mode(&profile.home()?)?;
                 report["automation_mode"] = json!(mode);
                 report["capture_enabled"] = json!(mode != AutomationMode::Off);
             }
             if action == "doctor" {
-                let config = Config::load(&home()?)?;
+                let config = Config::load(&profile.home()?)?;
                 report["budgets"] = config.budgets();
                 let settings = config.hooks;
                 let deadline = event::duration(&settings);
                 report["capture_supported"] = json!(false);
                 report["background_maintenance"] = json!(false);
-                match Client::new(true) {
+                match Client::from_home(&profile.home()?, true) {
                     Ok(client) => {
                         report["loopback"] = json!(client.is_loopback());
                         let result =

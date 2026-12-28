@@ -20,7 +20,7 @@ One baseline write took **487.499 s** during a 487.213 s rebuild. A separate 1k 
 Use Python 3.10+ and a [release build](../CONTRIBUTING.md#build-from-source) from the repository root. Tests use temporary homes. The 100k fixture bypasses API ingestion and needs SQLite STRICT and JSON support.
 
 ```sh
-export ANKI_BIN="$PWD/target/release/anki"
+export ANKI_BIN="$PWD/target/release/anki-full"
 python3 -B benchmarks/retrieval.py --size 1k --mode lexical
 python3 -B benchmarks/performance.py --size 100k --samples 100 --restarts 20 \
   --search --offline-seed --reindex

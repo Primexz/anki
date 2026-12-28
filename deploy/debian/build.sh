@@ -2,8 +2,8 @@
 set -euo pipefail
 export LC_ALL=C
 
-if [[ $# != 4 || ! $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Usage: $0 VERSION ANKI THIRD-PARTY-NOTICES.txt OUTPUT_DIR" >&2
+if [[ $# != 5 || ! $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Usage: $0 VERSION ANKI_FULL ANKI_CLIENT THIRD-PARTY-NOTICES.txt OUTPUT_DIR" >&2
     exit 2
 fi
 version=$1
@@ -15,21 +15,24 @@ case "$(uname -s):$arch" in
     *) echo "Expected a native Linux amd64 or arm64 build host" >&2; exit 1 ;;
 esac
 
-headers=$(readelf -Whl -- "$2")
-if ! grep -Eq "^  Machine: +$machine$" <<<"$headers" ||
-   ! grep -Fq "[Requesting program interpreter: $loader]" <<<"$headers"; then
-    echo "Expected a Linux $arch executable: $2" >&2
-    exit 1
-fi
-test -s "$3"
+for binary in "$2" "$3"; do
+    headers=$(readelf -Whl -- "$binary")
+    if ! grep -Eq "^  Machine: +$machine$" <<<"$headers" ||
+       ! grep -Fq "[Requesting program interpreter: $loader]" <<<"$headers"; then
+        echo "Expected a Linux $arch executable: $binary" >&2
+        exit 1
+    fi
+done
+test -s "$4"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 src=$work/primexz-anki-$version
 mkdir -p "$src/debian"
-cp "$packaging"/{control,rules,install,postinst,anki.service} "$src/debian/"
+cp "$packaging"/{control,rules,*.install,*.postinst,anki-full.service} "$src/debian/"
 install -m 0644 "$packaging/../../LICENSE" "$src/debian/copyright"
-install -m 0755 "$2" "$src/primexz-anki"
-install -m 0644 "$3" "$src/THIRD-PARTY-NOTICES.txt"
+install -m 0755 "$2" "$src/anki-full"
+install -m 0755 "$3" "$src/anki-client"
+install -m 0644 "$4" "$src/THIRD-PARTY-NOTICES.txt"
 cat > "$src/debian/changelog" <<EOF
 primexz-anki ($version) stable; urgency=medium
 
@@ -39,7 +42,9 @@ primexz-anki ($version) stable; urgency=medium
 EOF
 
 (cd "$src" && dpkg-buildpackage --build=binary --no-sign)
-deb=primexz-anki_${version}_${arch}.deb
-dpkg-deb --extract "$work/$deb" "$work/check"
-cmp -- "$2" "$work/check/usr/bin/primexz-anki"
-install -Dm 0644 "$work/$deb" "$4/$deb"
+for variant in full client; do
+    deb=primexz-anki-${variant}_${version}_${arch}.deb
+    dpkg-deb --extract "$work/$deb" "$work/check-$variant"
+    cmp -- "$src/anki-$variant" "$work/check-$variant/usr/bin/anki-$variant"
+    install -Dm 0644 "$work/$deb" "$5/$deb"
+done

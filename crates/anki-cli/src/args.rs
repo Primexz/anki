@@ -1,5 +1,5 @@
 use clap::{Args, Parser, Subcommand};
-use std::{net::SocketAddr, path::PathBuf};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 #[derive(Parser)]
@@ -8,30 +8,19 @@ use uuid::Uuid;
     about = "Persistent memory for coding agents",
     after_help = "Set ANKI_HOME for local files, ANKI_URL for the server and ANKI_TOKEN for bearer auth."
 )]
-pub struct Cli {
+pub struct Cli<C: Subcommand> {
     /// Emit compact JSON, including structured errors on stderr.
     #[arg(long, global = true)]
     pub json: bool,
     #[command(subcommand)]
-    pub command: Command,
+    pub command: C,
 }
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Create local configuration, database and owner token.
-    #[command(visible_alias = "bootstrap")]
-    Init,
-    /// Start the API and web UI.
-    Serve {
-        #[arg(long)]
-        bind: Option<SocketAddr>,
-    },
     /// Manage project scope in .anki.toml.
     #[command(subcommand)]
     Project(Project),
-    /// Provision or revoke agent credentials.
-    #[command(subcommand, visible_alias = "tokens")]
-    Token(Token),
     /// Record a memory. Pass content as text, '-' or stdin.
     Remember {
         #[command(flatten)]
@@ -69,7 +58,7 @@ pub enum Command {
     },
     /// Archive without deleting history.
     Archive(Target),
-    /// Reactivate a memory, restore an earlier revision, or restore a .db backup offline.
+    /// Reactivate a memory or restore an earlier revision.
     Restore {
         #[command(flatten)]
         target: Target,
@@ -145,32 +134,6 @@ pub enum Command {
     Status,
     /// Check configuration, credentials, project scope and connectivity.
     Doctor,
-    /// Manage server backups or restore a stopped local server.
-    #[command(subcommand, visible_alias = "backups")]
-    Backup(Backup),
-    /// Import JSON from a file or stdin.
-    Import {
-        #[arg(default_value = "-")]
-        path: PathBuf,
-    },
-    /// Export JSON to stdout or a new file.
-    Export {
-        path: Option<PathBuf>,
-        #[arg(long, short, conflicts_with = "path")]
-        output: Option<PathBuf>,
-    },
-    /// Rebuild the search index.
-    Reindex,
-    /// Inspect or control background memory review as the owner.
-    Maintenance {
-        #[arg(value_parser = ["status", "test", "run", "pause", "resume", "reorganize"])]
-        action: String,
-    },
-    /// Inspect or manage embeddings.
-    Embeddings {
-        #[arg(default_value = "status")]
-        action: String,
-    },
     /// Generate shell completions on stdout.
     #[command(visible_alias = "completion")]
     Completions { shell: clap_complete::Shell },
@@ -194,34 +157,6 @@ pub enum Project {
     /// Bind this directory to an existing project by ID or name.
     Use {
         id: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum Token {
-    /// Print the token once, or save it privately in ANKI_HOME/agent.token.
-    Create {
-        #[arg(default_value = "agent")]
-        name: String,
-        #[arg(long,visible_aliases=["save-agent","install"])]
-        save: bool,
-    },
-    List,
-    #[command(visible_alias = "delete")]
-    Revoke {
-        id: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum Backup {
-    Create,
-    Verify {
-        path: PathBuf,
-    },
-    /// Restore a local database offline.
-    Restore {
-        path: PathBuf,
     },
 }
 

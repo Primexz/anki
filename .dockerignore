@@ -37,6 +37,7 @@ web/*
 **/.cargo/credentials
 **/.cargo/credentials.toml
 **/.anki
+**/.anki-client
 **/.anki.toml*
 **/.anki-*.tmp
 **/anki-*.bak

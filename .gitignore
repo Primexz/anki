@@ -20,6 +20,7 @@
 
 # Local Anki homes, project bindings and runtime state
 .anki/
+.anki-client/
 .anki.toml
 .anki.toml.bak
 .anki.toml.local
@@ -62,7 +63,7 @@ id_ed25519
 *.sqlite3-journal
 
 # Build and test output
-/anki-v*.tar.gz
+/anki-*-v*.tar.gz
 /amd64.digest
 /arm64.digest
 /target/
