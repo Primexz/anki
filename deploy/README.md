@@ -11,7 +11,7 @@ docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.1.0
+  ghcr.io/primexz/anki:v1.1.1
 ```
 
 Check the server and retrieve the owner token in a private terminal. Use it to sign in at [127.0.0.1:7391](http://127.0.0.1:7391/).
@@ -23,7 +23,7 @@ docker exec anki cat /var/lib/anki/owner.token
 
 ## Docker Compose
 
-Download [compose.yaml](compose.yaml) alone and run this in the same directory with Compose v2. It uses `ghcr.io/primexz/anki:v1.1.0` by default. To override it, export `ANKI_IMAGE` with a full image reference before starting.
+Download [compose.yaml](compose.yaml) alone and run this in the same directory with Compose v2. It uses `ghcr.io/primexz/anki:v1.1.1` by default. To override it, export `ANKI_IMAGE` with a full image reference before starting.
 
 ```sh
 docker compose up -d --wait
@@ -134,7 +134,7 @@ macOS builds lack Apple notarization. Download `build.json`, `dependencies.spdx.
 ```sh
 set -eu
 repo=Primexz/anki
-tag=v1.1.0
+tag=v1.1.1
 identity="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag"
 issuer=https://token.actions.githubusercontent.com
 
@@ -199,7 +199,7 @@ For a verified snapshot in the Docker volume, substitute its filename and use th
 ```sh
 set -eu
 docker stop anki
-docker run --rm -v anki-data:/var/lib/anki ghcr.io/primexz/anki:v1.1.0 \
+docker run --rm -v anki-data:/var/lib/anki ghcr.io/primexz/anki:v1.1.1 \
   backup restore /var/lib/anki/backups/FILE
 docker start anki
 ```

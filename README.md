@@ -59,7 +59,7 @@ docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.1.0
+  ghcr.io/primexz/anki:v1.1.1
 ```
 
 Read the owner token privately with `docker exec anki cat /var/lib/anki/owner.token`. See [Compose and HTTPS](deploy/README.md#docker-compose).

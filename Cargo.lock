@@ -48,7 +48,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "anki-application"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-domain",
  "anki-retrieval",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "anki-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-client-core",
  "anki-hooks",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "anki-client"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-cli",
  "anki-client-core",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "anki-client-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-domain",
  "anyhow",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anki-domain"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "jiff",
  "pulldown-cmark",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "anki-embeddings"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "fastembed",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "anki-full"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-cli",
  "anki-client-core",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "anki-hooks"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-client-core",
  "anki-domain",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "anki-mcp"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-client-core",
  "anki-domain",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "anki-retrieval"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-domain",
  "anki-embeddings",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "anki-server"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anki-application",
  "anki-domain",

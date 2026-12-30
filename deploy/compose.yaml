@@ -2,7 +2,7 @@ name: anki
 
 services:
   anki:
-    image: ${ANKI_IMAGE:-ghcr.io/primexz/anki:v1.1.0}
+    image: ${ANKI_IMAGE:-ghcr.io/primexz/anki:v1.1.1}
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
