@@ -13,7 +13,7 @@ const dockerSetup = String.raw`docker run -d --name anki \
   --restart unless-stopped \
   -p 127.0.0.1:7391:7391 \
   -v anki-data:/var/lib/anki \
-  ghcr.io/primexz/anki:v1.1.1`
+  ghcr.io/primexz/anki:v1.2.0`
 const agents = [
   { id: 'codex', label: 'Codex', mcp: 'codex mcp add' },
   { id: 'claude', label: 'Claude Code', mcp: 'claude mcp add --transport stdio --scope user' },
