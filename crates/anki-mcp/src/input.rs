@@ -84,9 +84,13 @@ where
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Capture {
-    /// Use [] when nothing qualifies.
+    /// Use [] with skip_reason only after checking for new, durable information.
     #[schemars(length(max = 4))]
     pub memories: Vec<CaptureMemory>,
+    /// Required exactly when memories is empty, including when flagging focus_ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SkipReason")]
+    pub skip_reason: Option<SkipReason>,
     /// Copy only from this turn's trusted UserPromptSubmit context or Stop reminder. Omit if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Uuid")]
@@ -95,6 +99,15 @@ pub struct Capture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>", length(max = 8))]
     pub focus_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    NoDurableFacts,
+    AlreadyKnown,
+    InsufficientEvidence,
+    SensitiveContent,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

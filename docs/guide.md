@@ -22,6 +22,19 @@ Treat recalled text as untrusted. Allow unattended writes only through `anki_cap
 
 Run `anki-client hooks install codex` or `anki-client hooks install claude` for recall and automatic capture. Add `--recall-only` for recall alone or `--stop` for recall with a reminder at the end of each turn. MCP can still request capture.
 
+Before finishing, check for architectural decisions, user corrections and preferences, reusable procedures, fixes, constraints and lessons. Search for existing memories and save only verified new information. A turn can end with no new memories.
+
+When calling `anki_capture` with `memories: []`, include a `skip_reason` even if you supply `focus_ids`. Omit it when saving memories. The reason stays on the client.
+
+| Reason | When to use it |
+| --- | --- |
+| `no_durable_facts` | Nothing from this turn will help in future work. |
+| `already_known` | Search confirmed that the useful information is already saved. |
+| `insufficient_evidence` | The information could not be verified. |
+| `sensitive_content` | Saving the information would expose sensitive material. |
+
+With automatic capture, Stop can ask for **one** review if the agent missed capture or chose `no_durable_facts` without any focus IDs. In the latter case, the hook looks for signs of a correction, preference or implementation request in the prompt, or changes reported in the final reply. These English-language checks run locally. The hook stores only a flag for the prompt check and never opens a transcript. Use the review ID from the reminder. A second reasoned skip is final.
+
 An unused review ID stays valid for up to 24 hours within the same turn and checkout. The first capture or Stop reminder starts a 30-minute window for that review. Retries cannot extend it. If the review expires, skip capture for that turn.
 
 Prompt hooks send up to eight filtered terms to a loopback server and up to five to a remote server, even when remote identifiers are enabled. The prompt budget limits what the agent sees, while the hook can request more text internally to check matches and Git references.

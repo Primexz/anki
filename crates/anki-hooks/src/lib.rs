@@ -2,6 +2,7 @@
 mod event;
 mod install;
 mod query;
+mod review;
 mod state;
 
 use anki_client_core::{AutomationMode, Client, Config, Profile, capture};

@@ -64,7 +64,11 @@ fn fact(kind: &str) -> Value {
 }
 
 fn batch(memories: Value, id: Uuid) -> Capture {
-    serde_json::from_value(json!({"memories":memories,"review_id":id})).unwrap()
+    let mut args = json!({"memories":memories,"review_id":id});
+    if memories == json!([]) {
+        args["skip_reason"] = json!("no_durable_facts");
+    }
+    serde_json::from_value(args).unwrap()
 }
 
 fn begin(server: &Anki, turn: &str) -> Uuid {
@@ -91,7 +95,7 @@ fn rejects_malformed_inputs_and_scope_overrides() {
         json!({"memories":[{"title":"t","kind":"decision","content":"c","references":[{"path":"p","hash":null}]}]}),
         json!({"memories":[{"title":"t","kind":"decision","content":"c","importance":"pinned"}]}),
         json!({"memories":[{"title":"t","kind":"decision","content":"c","importance":{"high":null}}]}),
-        json!({"memories":[],"focus_ids":null}),
+        json!({"memories":[],"skip_reason":"already_known","focus_ids":null}),
         json!({"memories":[["decision","t","c"]]}),
         json!({"memories":[{"title":"t","kind":"fix"}]}),
         json!({"memories":[{"title":"t","content":"c","kind":"decision","tags":null}]}),
@@ -150,7 +154,10 @@ async fn validation_and_empty_reviews_are_local_and_scoped() {
     );
     assert_eq!(
         server
-            .capture(serde_json::from_value(json!({"memories":[]})).unwrap())
+            .capture(
+                serde_json::from_value(json!({"memories":[],"skip_reason":"no_durable_facts"}))
+                    .unwrap()
+            )
             .await
             .unwrap(),
         empty
@@ -743,9 +750,9 @@ async fn invalid_sensitive_metadata_and_focus_never_leave_the_process() {
         );
     }
     for args in [
-        json!({"memories":[],"focus_ids":["ghp_0123456789abcdef"]}),
-        json!({"memories":[],"focus_ids":["mem_ghp_0123456789abcdef"]}),
-        json!({"memories":[],"focus_ids":vec![A;9]}),
+        json!({"memories":[],"skip_reason":"already_known","focus_ids":["ghp_0123456789abcdef"]}),
+        json!({"memories":[],"skip_reason":"already_known","focus_ids":["mem_ghp_0123456789abcdef"]}),
+        json!({"memories":[],"skip_reason":"already_known","focus_ids":vec![A;9]}),
         json!({"memories":vec![fact("fact");5]}),
     ] {
         assert!(
@@ -769,7 +776,9 @@ async fn mode_gates_tool_registration_and_execution() {
         let (_dir, server, mut rx) = fixture_mode(vec![], config).await;
         assert_eq!(server.tool_router.has_route("anki_capture"), allowed);
         assert!(!server.tool_router.has_route("anki_maintain"));
-        let empty = || serde_json::from_value(json!({"memories":[]})).unwrap();
+        let empty = || {
+            serde_json::from_value(json!({"memories":[],"skip_reason":"no_durable_facts"})).unwrap()
+        };
         assert_eq!(server.capture(empty()).await.is_ok(), allowed);
         fs::write(server.home.join("config.toml"), "[automation]\nmode='full'").unwrap();
         assert_eq!(server.capture(empty()).await.is_ok(), allowed);
@@ -792,7 +801,10 @@ async fn hints_without_project_facts_omit_scope_and_bind_retries() {
     fs::write(server.cwd.join(".anki.toml"), "[project]\nid='linked'").unwrap();
     let id = begin(&server, "hints");
     let hints = |focus: &str| {
-        serde_json::from_value(json!({"review_id":id,"memories":[],"focus_ids":[focus]})).unwrap()
+        serde_json::from_value(
+            json!({"review_id":id,"memories":[],"skip_reason":"already_known","focus_ids":[focus]}),
+        )
+        .unwrap()
     };
     assert_eq!(server.capture(hints(A)).await.unwrap(), empty);
     expect_status(&mut rx);

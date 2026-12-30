@@ -433,6 +433,7 @@ async fn rpc(enabled: bool) {
     assert!(instructions.contains("file or symbol"));
     assert!(instructions.to_lowercase().contains("request approval"));
     assert_eq!(instructions.contains("anki_capture"), enabled);
+    assert_eq!(instructions.contains("skip_reason"), enabled);
     assert!(instructions.contains("checkout"));
     assert_eq!(instructions.contains("focus_ids"), enabled);
     assert_eq!(instructions.contains("references"), enabled);
@@ -551,7 +552,20 @@ async fn rpc(enabled: bool) {
             assert_eq!(schema["additionalProperties"], false);
             assert_eq!(schema["required"], json!(["memories"]));
             let props = &schema["properties"];
-            assert_eq!(props.as_object().unwrap().len(), 3);
+            assert_eq!(props.as_object().unwrap().len(), 4);
+            let reason = &props["skip_reason"];
+            let reason = reason["$ref"]
+                .as_str()
+                .map_or(reason, |path| schema.pointer(&path[1..]).unwrap());
+            assert_eq!(
+                reason["enum"],
+                json!([
+                    "no_durable_facts",
+                    "already_known",
+                    "insufficient_evidence",
+                    "sensitive_content"
+                ])
+            );
             assert_eq!(props["focus_ids"]["maxItems"], 8);
             assert_eq!(props["review_id"]["format"], "uuid");
             assert_eq!(props["memories"]["maxItems"], 4);
@@ -577,6 +591,7 @@ async fn rpc(enabled: bool) {
     for (index, args) in [
         json!({"memories":[],(marker):true}),
         json!({"memories":[],"review_id":marker}),
+        json!({"memories":[],"skip_reason":marker}),
         json!({"memories":marker}),
         json!({"memories":[marker]}),
         json!({"memories":[{"kind":marker,"title":"t","content":"c"}]}),
