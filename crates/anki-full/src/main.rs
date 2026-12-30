@@ -1,5 +1,6 @@
 mod args;
 mod local;
+mod project;
 
 use anki_client_core::{Client, Profile, segment, server_bind};
 use anyhow::{Context, Result};
@@ -29,7 +30,10 @@ async fn run(command: Command) -> Result<Option<Value>> {
             return Ok(None);
         }
         Command::Backup(args::Backup::Restore { path }) => restore(&path).await?,
-        Shared(command) => return anki_cli::run::<Command>(Profile::Full, *command).await,
+        Shared(command) => {
+            return anki_cli::run_with_project::<Command, _>(Profile::Full, *command, project::run)
+                .await;
+        }
         command => admin(&Client::from_home(&Profile::Full.home()?, false)?, command).await?,
     };
     Ok(Some(output))

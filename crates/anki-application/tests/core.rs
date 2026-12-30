@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+#[path = "core/projects.rs"]
+mod projects;
+
 async fn setup() -> (TempDir, Service) {
     let temp = tempfile::tempdir().unwrap();
     let service = Service::open(temp.path().join("anki.db")).await.unwrap();
@@ -719,6 +722,8 @@ async fn reindex_rejects_writes_without_waiting_and_releases_on_drop_and_failure
         for (op, body) in [
             ("memories.create", pending.clone()),
             ("projects.create", json!({"name":"project"})),
+            ("projects.rename", json!({})),
+            ("projects.delete", json!({})),
             ("maintenance.merge", merge(&s, &a, &b).await),
             ("reindex", json!({})),
         ] {

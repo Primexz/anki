@@ -22,6 +22,7 @@ macro_rules! operations {
 
 operations!(QueryKind {
     Projects => "projects.list",
+    ProjectDeletionPreview => "projects.deletion_preview",
     Memories => "memories.list",
     Get => "memories.get",
     Revisions => "memories.revisions",
@@ -33,6 +34,8 @@ operations!(QueryKind {
 
 operations!(Mutation {
     Project => "projects.create",
+    RenameProject => "projects.rename",
+    DeleteProject => "projects.delete",
     Create => "memories.create",
     Update => "memories.update",
     Archive => "memories.archive",
@@ -145,7 +148,13 @@ impl Service {
     pub async fn dispatch(&self, actor: &str, op: Operation, mut input: Value) -> Result<Value> {
         authorize(
             actor,
-            matches!(op, Operation::Write(Mutation::Purge) | Operation::Reindex),
+            matches!(
+                op,
+                Operation::Write(
+                    Mutation::Purge | Mutation::RenameProject | Mutation::DeleteProject
+                ) | Operation::Read(QueryKind::ProjectDeletionPreview)
+                    | Operation::Reindex
+            ),
         )?;
         validate(&input)?;
         match op {
@@ -157,7 +166,10 @@ impl Service {
             Operation::Read(kind) => {
                 if !matches!(
                     kind,
-                    QueryKind::Projects | QueryKind::Get | QueryKind::Overview
+                    QueryKind::Projects
+                        | QueryKind::ProjectDeletionPreview
+                        | QueryKind::Get
+                        | QueryKind::Overview
                 ) {
                     parameters(&mut input)?;
                 }

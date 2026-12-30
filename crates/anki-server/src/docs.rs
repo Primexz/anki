@@ -81,6 +81,15 @@ fn properties(fields: &str) -> Value {
     result
 }
 
+fn project_counts() -> Value {
+    let fields = ["active", "archived", "superseded", "total"];
+    let mut counts = json!({"type":"object","additionalProperties":false,"required":fields});
+    for field in fields {
+        counts["properties"][field] = json!({"type":"integer","minimum":0});
+    }
+    counts
+}
+
 pub async fn openapi() -> Json<Value> {
     let mut doc = json!(Api::openapi());
     doc["components"]["schemas"]["Reference"]["additionalProperties"] = json!(false);
@@ -121,11 +130,13 @@ pub async fn openapi() -> Json<Value> {
         let fields = match op {
             "login" => "token",
             "projects.create" | "credentials.create" => "name",
+            "projects.rename" => "name expected_name",
+            "projects.delete" => "confirm_name preview_token",
             "memories.list" => "project all_projects limit cursor status tag kind",
             "memories.create" | "memories.update" => {
                 "title content summary kind tags references importance project_id"
             }
-            "memories.restore" => "revision",
+            "memories.restore" => "revision keep_current_project",
             "memories.revisions" => "limit before",
             "graph" => "project all_projects root limit depth",
             "graph.overview" => "cursor",
@@ -164,6 +175,8 @@ pub async fn openapi() -> Json<Value> {
             let required = match op {
                 "login" => vec!["token"],
                 "projects.create" | "credentials.create" => vec!["name"],
+                "projects.rename" => vec!["name", "expected_name"],
+                "projects.delete" => vec!["confirm_name", "preview_token"],
                 "memories.create" => vec!["title", "content", "project_id"],
                 "relations.create" | "relations.delete" => vec!["source", "target", "relation"],
                 "maintenance.merge" => {
@@ -175,6 +188,31 @@ pub async fn openapi() -> Json<Value> {
                 _ => vec![],
             };
             body = json!({"required":!required.is_empty(),"content":{"application/json":{"schema":{"type":"object","properties":properties(fields),"required":required}}}});
+        }
+        if op == "memories.restore" {
+            let schema = &mut body["content"]["application/json"]["schema"];
+            schema["additionalProperties"] = json!(false);
+            schema["properties"]["keep_current_project"] = json!({
+                "type":"boolean","default":false,
+                "description":"Restore historical fields in the current scope, including Shared if currently shared. Otherwise the historical project is restored."
+            });
+            schema["dependentRequired"] = json!({"keep_current_project":["revision"]});
+        }
+        if matches!(op, "projects.rename" | "projects.delete") {
+            let schema = &mut body["content"]["application/json"]["schema"];
+            schema["additionalProperties"] = json!(false);
+            let props = &mut schema["properties"];
+            if op == "projects.rename" {
+                props["name"] = json!({"type":"string","minLength":1,"maxLength":128,
+                    "description":"New name, trimmed to 1–128 UTF-8 bytes. Case-only changes are allowed."});
+                props["expected_name"] = json!({"type":"string","minLength":1,"maxLength":128,
+                    "description":"Current project name, matched exactly including case."});
+            } else {
+                props["confirm_name"] = json!({"type":"string","minLength":1,"maxLength":128,
+                    "description":"Enter the exact name from the preview, including case and whitespace."});
+                props["preview_token"] = json!({"type":"string","minLength":1,
+                    "description":"Token from a fresh deletion preview for this project. Deletion permanently removes every memory in all three states and its history."});
+            }
         }
         if matches!(op, "search" | "recall") {
             let schema = &mut body["content"]["application/json"]["schema"];
@@ -267,6 +305,20 @@ pub async fn openapi() -> Json<Value> {
             op.into()
         };
         let content = match op {
+            "projects.rename" => json!({"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["id","name"],
+                "properties":properties("id name")
+            }}}),
+            "projects.deletion_preview" => json!({"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["id","name","counts","preview_token"],
+                "properties":{"id":{"type":"string"},"name":{"type":"string"},"counts":project_counts(),
+                    "preview_token":{"type":"string","minLength":1,
+                        "description":"Opaque token bound to the project ID, exact name, memory IDs, revisions and graph versions."}}
+            }}}),
+            "projects.delete" => json!({"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["id","deleted","counts"],
+                "properties":{"id":{"type":"string"},"deleted":{"type":"boolean","const":true},"counts":project_counts()}
+            }}}),
             "graph.overview" => json!({"application/json":{"schema":{
                 "type":"object","required":["nodes","edges","next_cursor"],
                 "description":"Shared and all project memories and their directed links. Either array may be empty. Follow next_cursor until null.",
@@ -387,6 +439,35 @@ pub async fn openapi() -> Json<Value> {
                 "default":{"description":"Error","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Failure"}}}}}});
         if !body.is_null() {
             item["requestBody"] = body;
+        }
+        if op == "memories.restore" {
+            item["responses"]["409"] = json!({
+                "description":"Restore conflict. For restore_project_missing the historical project was deleted. Explicitly set keep_current_project to true to restore into the current scope.",
+                "content":{"application/json":{"schema":{"$ref":"#/components/schemas/Failure"}}}
+            });
+        }
+        if matches!(
+            op,
+            "projects.rename" | "projects.deletion_preview" | "projects.delete"
+        ) {
+            let mut errors = vec![
+                ("400", "Invalid request or incorrect confirmation name."),
+                ("401", "Authentication required."),
+                ("403", "Owner access required."),
+                ("404", "Unknown project ID."),
+            ];
+            if op == "projects.rename" {
+                errors.push((
+                    "409",
+                    "The current name changed or the new name is already in use.",
+                ));
+                errors.push(("422", "Potential credentials detected."));
+            } else if op == "projects.delete" {
+                errors.push(("409", "A stale_preview requires a fresh preview. A conflict indicates incoming redirects from another scope."));
+            }
+            for (status, description) in errors {
+                item["responses"][status] = json!({"description":description,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Failure"}}}});
+            }
         }
         if op == "capture" {
             for (status, description) in [

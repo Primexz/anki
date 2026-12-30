@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  type QueryFilters,
+} from '@tanstack/react-query'
 import {
   Activity as Pulse,
   Archive,
@@ -37,6 +43,7 @@ import { Editor, Inspector } from './Memory'
 import { Activity, MergeDialog, Review, useGraph } from './Maintenance'
 import { Settings } from './Settings'
 import { Library, Retrieval, SearchDialog } from './Browse'
+import { ProjectActions } from './ProjectActions'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })
 function Login({ done }: { done: () => void }) {
@@ -140,14 +147,20 @@ function currentPath() {
 }
 
 type ProjectList = { projects: Project[] }
-// React Query memoizes this selector by input and keeps the original names in its cache.
-function workspaceProjects({ projects }: ProjectList) {
+const workspaceData: QueryFilters = {
+  predicate: ({ queryKey }) =>
+    !['projects', 'credentials', 'background-maintenance', 'embeddings'].includes(
+      String(queryKey[0]),
+    ),
+}
+// Disambiguate labels for navigation without changing names used in project actions.
+function workspaceProjects(projects: Project[]) {
   const taken = new Set(projects.map((project) => project.name.toLowerCase()))
   if (!taken.has('shared')) return projects
   return projects.map((project) => {
     if (project.name.toLowerCase() !== 'shared') return project
-    let name = 'Shared (project)'
-    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `Shared (project ${i})`
+    let name = `${project.name} (project)`
+    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${project.name} (project ${i})`
     taken.add(name.toLowerCase())
     return { ...project, name }
   })
@@ -198,7 +211,9 @@ type WorkspaceProps = {
   projectError: Error | null
   logout: () => void
 }
-function Workspace({ projects, projectError, logout }: WorkspaceProps) {
+function Workspace({ projects: canonical, projectError, logout }: WorkspaceProps) {
+  const projects = useMemo(() => workspaceProjects(canonical), [canonical])
+  const previousProjects = useRef(canonical)
   const [route, setRoute] = useState(() => readRoute(projects))
   const { view, scope, overview } = route
   const current = overview ? 'Overview' : view
@@ -212,6 +227,13 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
   const [menu, open] = useState(false)
   const [collapsed, fold] = useState(false)
   const menuButton = useRef<HTMLButtonElement>(null)
+  const selector = useRef<HTMLSelectElement>(null)
+  const [notice, setNotice] = useState<{ message: string }>()
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(undefined), 3000)
+    return () => clearTimeout(timer)
+  }, [notice])
   const closeMenu = useRef<HTMLButtonElement>(null)
   const expandSidebar = useRef<HTMLButtonElement>(null)
   const collapseSidebar = useRef<HTMLButtonElement>(null)
@@ -242,15 +264,47 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
     edit(undefined)
     show('editor')
   }
-  const display = useCallback((next: Route, selection = '') => {
+  const display = useCallback((next: Route, selection = '', refresh = false) => {
     active.current = next
     setRoute(next)
     setSelected(selection)
     open(false)
-    show('')
-    edit(undefined)
+    // Losing the underlying scope during a refresh is not consent to discard an editor.
+    if (!refresh || !canDismissEditor.current) {
+      show('')
+      edit(undefined)
+    }
     prepare({ target: '', source: '' })
   }, [])
+  async function projectChanged(updated: Project | null) {
+    if (!active.current) return
+    // The workspace resolves names from projects. Renaming doesn't change memory pages.
+    const affected: QueryFilters = updated
+      ? {
+          predicate: ({ queryKey }) =>
+            queryKey[0] === 'projects' || (queryKey[0] === 'activity' && queryKey[1] === scope),
+        }
+      : { queryKey: ['projects'] }
+    await client.cancelQueries(affected)
+    client.setQueryData<ProjectList>(
+      ['projects'],
+      (data) =>
+        data && {
+          projects: updated
+            ? data.projects.map((p) => (p.id === updated.id ? updated : p))
+            : data.projects.filter((p) => p.id !== scope),
+        },
+    )
+    if (!updated && active.current?.scope === scope) {
+      const next = page(active.current.view, '', active.current.overview)
+      const returnToSelector = active.current === route
+      history.replaceState(history.state, '', href(next))
+      flushSync(() => display(next, '', true))
+      if (returnToSelector) selector.current?.focus()
+    }
+    void client.invalidateQueries(affected)
+    setNotice({ message: updated ? 'Project renamed' : 'Project deleted' })
+  }
   function change(next: Route, selection = '') {
     if (active.current !== route) return
     // A save can finish before the browser returns to the editor's history entry.
@@ -288,12 +342,29 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
       if (currentPath() !== path || history.state?.ankiIndex == null)
         history.replaceState({ ankiIndex: index }, '', path)
       // Refreshing projects should leave the current inspector and dialogs alone.
-      if (event || !active.current || href(active.current) !== path) display(next)
+      if (event || !active.current || href(active.current) !== path) display(next, '', !event)
     }
     restore()
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
   }, [projects, display])
+  useLayoutEffect(() => {
+    if (previousProjects.current === canonical) return
+    const remaining = new Set(canonical.map((p) => p.id))
+    const removed = previousProjects.current.some((p) => !remaining.has(p.id))
+    previousProjects.current = canonical
+    if (!removed) return
+
+    // Both local deletes and list refreshes can remove projects. Discard old snapshots,
+    // including pages or graph reads that started before the deletion was discovered.
+    const inspected = client.getQueryData<Entry>(['memory', selected])
+    if (selected && (!inspected || (inspected.project_id && !remaining.has(inspected.project_id))))
+      setSelected('')
+    void client.cancelQueries(workspaceData).then(() => {
+      // Route normalization above has now detached the lost scope and its inspector.
+      if (active.current) void client.resetQueries(workspaceData)
+    })
+  }, [canonical, selected])
   useLayoutEffect(() => {
     document.title = current + ' · Anki'
   }, [current])
@@ -379,6 +450,7 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
     return () => window.removeEventListener('keydown', key)
   }, [menu])
   const props = { scope, select }
+  const project = !overview && scope ? canonical.find((p) => p.id === scope) : undefined
   const scopeName = overview
     ? 'Jump to project'
     : (projects.find((project) => project.id === scope)?.name ?? 'Shared')
@@ -510,25 +582,36 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
               <PanelLeft />
             </button>
           )}
-          <div className="scope">
-            {overview ? <Layers3 /> : scope ? <Folder /> : <Globe2 />}
-            <select
-              aria-label="Project scope"
-              title={scopeName}
-              value={overview ? 'overview' : scope}
-              onChange={(e) =>
-                e.target.value === '+' ? show('project') : change(page(view, e.target.value))
-              }
-            >
-              {overview && (
-                <option value="overview" disabled>
-                  Jump to project
-                </option>
-              )}
-              <ProjectOptions projects={projects} />
-              <option value="+">＋ New project</option>
-            </select>
-            <ChevronsUpDown />
+          <div className="project-controls">
+            <div className="scope">
+              {overview ? <Layers3 /> : scope ? <Folder /> : <Globe2 />}
+              <select
+                ref={selector}
+                aria-label="Project scope"
+                title={scopeName}
+                value={overview ? 'overview' : scope}
+                onChange={(e) =>
+                  e.target.value === '+' ? show('project') : change(page(view, e.target.value))
+                }
+              >
+                {overview && (
+                  <option value="overview" disabled>
+                    Jump to project
+                  </option>
+                )}
+                <ProjectOptions projects={projects} />
+                <option value="+">＋ New project</option>
+              </select>
+              <ChevronsUpDown />
+            </div>
+            {project && (
+              <ProjectActions
+                key={href(route)}
+                project={project}
+                changed={projectChanged}
+                copied={() => setNotice({ message: 'Project ID copied' })}
+              />
+            )}
           </div>
           <button
             className="quick-search icon"
@@ -597,6 +680,9 @@ function Workspace({ projects, projectError, logout }: WorkspaceProps) {
           )}
         </div>
       </main>
+      <div role="status" className="project-notice surface">
+        {notice?.message}
+      </div>
       {modal === 'search' && (
         <SearchDialog
           scope={readScope}
@@ -634,7 +720,6 @@ function App() {
   const session = useQuery({
     queryKey: ['projects'],
     queryFn: () => api<ProjectList>('/projects'),
-    select: workspaceProjects,
     enabled: !signedOut,
   })
   function logout() {
@@ -655,7 +740,9 @@ function App() {
       />
     )
   if (session.data)
-    return <Workspace projects={session.data} projectError={session.error} logout={logout} />
+    return (
+      <Workspace projects={session.data.projects} projectError={session.error} logout={logout} />
+    )
   if (session.error)
     return (
       <div className="placeholder">

@@ -404,7 +404,7 @@ async fn read_by_basename_matches_only_named_and_shared_memories_without_creatio
 
 #[tokio::test]
 async fn upgrades_snapshot_before_building_indexes_and_maintenance_tables() {
-    for version in [2, 3, 4] {
+    for version in [2, 3, 4, 6] {
         check_upgrade(version).await;
     }
 }
@@ -439,6 +439,14 @@ async fn check_upgrade(version: i64) {
         (
             "automation",
             include_str!("../../../../migrations/0004_automation.sql"),
+        ),
+        (
+            "background",
+            include_str!("../../../../migrations/0005_background.sql"),
+        ),
+        (
+            "usage",
+            include_str!("../../../../migrations/0006_usage.sql"),
         ),
     ];
     let history: Vec<_> = migrations
@@ -513,6 +521,22 @@ async fn check_upgrade(version: i64) {
     assert_eq!(
         after,
         (anki_application::CORE_VERSION, 1, 1, "legacy".into())
+    );
+    let indexes = "SELECT count(*) FROM sqlite_schema WHERE type='index'
+                   AND name IN ('merges_source','merges_target')";
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(indexes)
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(indexes)
+            .fetch_one(app.service.pool())
+            .await
+            .unwrap(),
+        2
     );
     let applied: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success=1 ORDER BY version")

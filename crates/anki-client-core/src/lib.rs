@@ -474,6 +474,16 @@ impl Client {
         self.loopback
     }
 
+    /// Reject known agent credentials early. The server verifies the owner,
+    /// including custom owner tokens that have no standard prefix.
+    pub fn reject_agent_token(&self) -> Result<()> {
+        ensure!(
+            !self.auth.as_bytes().starts_with(b"Bearer anki_agent_"),
+            "expected an owner token"
+        );
+        Ok(())
+    }
+
     pub async fn request(
         &self,
         method: &str,

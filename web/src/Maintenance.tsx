@@ -358,6 +358,8 @@ const actionNames: Record<string, string> = {
   'maintenance.undo': 'Undid merge',
   'maintenance.finalize': 'Finalized merge',
   'projects.create': 'Created project',
+  'projects.rename': 'Renamed project',
+  'projects.delete': 'Deleted project',
 }
 
 type Change = { id: string; revision: number }

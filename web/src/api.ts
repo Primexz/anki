@@ -87,6 +87,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message)
   }
@@ -121,7 +122,11 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     throw new ApiError(res.status, 'The server returned an invalid response.')
   }
   if (!res.ok) {
-    throw new ApiError(res.status, data?.error?.message || data?.message || res.statusText)
+    throw new ApiError(
+      res.status,
+      data?.error?.message || data?.message || res.statusText,
+      data?.error?.code,
+    )
   }
   return data
 }

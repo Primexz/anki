@@ -1340,3 +1340,4 @@ mod background;
 mod capture;
 mod maintenance;
 mod overview;
+mod projects;

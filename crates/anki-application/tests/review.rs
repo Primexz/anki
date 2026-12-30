@@ -227,7 +227,7 @@ async fn upgrade_v1_backfills_multiple_batches_without_new_revisions() {
             (SELECT count(DISTINCT content_fingerprint) FROM memories),
             (SELECT count(*) FROM activity),(SELECT count(*) FROM memory_revisions) FROM _sqlx_migrations")
             .fetch_one(s.pool()).await.unwrap();
-        assert_eq!(stats, (6, 35, 1, 0, 35));
+        assert_eq!(stats, (anki_application::CORE_VERSION, 35, 1, 0, 35));
         assert_eq!(candidates(&s, "duplicate").await.len(), 34);
         // Simulate an interrupted upgrade's unprocessed rows on the next open.
         sqlx::query("UPDATE memories SET content_fingerprint=NULL WHERE id='old_35'")

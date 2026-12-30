@@ -12,7 +12,7 @@ The nearest `.anki.toml` selects the project. A linked Git worktree without its 
 
 Check `.anki.toml` before [connecting an agent](../README.md#connect-an-agent). To link an existing project, run `anki-client project list` then `anki-client project use ID`. Without a binding, capture can match or create a project by Git folder name. Unrelated clones can collide.
 
-**Agent credentials allow reads and changes across all projects.** Issue a separate token for each trusted client with `anki-full token create editor`. Use `anki-client connect https://memory.example.org` to save it on that client. [Manual setup](../deploy/README.md#agent-clients) is also supported.
+**Agent credentials allow reading and changing memories across all projects.** Issue a separate token for each trusted client with `anki-full token create editor`. Use `anki-client connect https://memory.example.org` to save it on that client. [Manual setup](../deploy/README.md#agent-clients) is also supported.
 
 Anki Client uses `~/.anki-client/agent.token` for CLI, MCP and hooks. Anki Full uses `~/.anki/owner.token` for its CLI and `~/.anki/agent.token` for MCP and hooks. Use `anki-full token list` and `anki-full token revoke ID` to manage access.
 
@@ -40,6 +40,41 @@ An unused review ID stays valid for up to 24 hours within the same turn and chec
 Prompt hooks send up to eight filtered terms to a loopback server and up to five to a remote server, even when remote identifiers are enabled. The prompt budget limits what the agent sees, while the hook can request more text internally to check matches and Git references.
 
 To disable capture, set `mode = "off"` under `[automation]` in the client’s `~/.anki-client/config.toml` and restart the agent. Recall and server review remain independent.
+
+## Manage projects
+
+Only the owner can rename or delete a project. In the web UI, select a project and open **Project actions** (…). Choose **Rename project**, **Delete project** or **Copy project ID**. The **Shared** scope has no project ID or management actions. A project named `Shared` has its own ID and can be managed like any other project.
+
+For the CLI, use `anki-full` with the owner token. Copy the ID from the web menu or find it with `anki-full project list`. Both commands require an explicit ID, even in a linked checkout.
+
+```sh
+anki-full project rename ID 'Release notes'
+anki-full project delete ID --preview --json
+```
+
+Renaming trims surrounding whitespace and allows case-only changes. The ID stays the same, so existing `.anki.toml` bindings keep working. If the name changed concurrently, check the project list before retrying. If another project already uses the new name, choose a different one.
+
+**Deletion is permanent.** It removes the project and its active, archived and superseded memories. [Back up first](../deploy/README.md#backup-and-restore). In the web UI or with `anki-full project delete ID` in a terminal, review the counts and type the current project name exactly, including case and punctuation.
+
+For scripts, review the counts from `--preview --json` above. Use the exact `name` and `preview_token` from that same response.
+
+```sh
+anki-full project delete ID --confirm-name="$name" --preview-token="$preview_token" --json
+```
+
+If the project name, memories or their links change after preview, the server can return `stale_preview` (HTTP 409). Review a fresh preview before trying again. With `--json`, errors go to stderr and the command exits nonzero.
+
+For a name such as `-Team "A"`, use `anki-full project rename ID -- '-Team "A"'` and `--confirm-name='-Team "A"'`. At the prompt, type only the name itself.
+
+Deleting a project cannot recall a [background maintenance](#background-maintenance) request already sent to an external provider.
+
+If you moved a memory out of the project before deletion, it survives in its current scope. To restore a revision saved in the deleted project, open **Revision history** in the web app and confirm the restore into the memory’s current scope.
+
+Over HTTP, if `POST /api/1.0/memories/{id}/restore` returns `restore_project_missing` (HTTP 409), review the current scope before retrying. Keep the original `If-Match` header unchanged and send the same historical `revision` with `keep_current_project` set to `true`. For example, to restore revision 1 while the current revision is 2, retry with `If-Match: "2"` and `{"revision":1,"keep_current_project":true}`.
+
+Deletion leaves a stale ID in linked checkouts. Run `anki-client doctor` to check the binding. Move the old `.anki.toml` aside before running `anki-client project use ID` with a surviving project or `anki-client project init` for a new one. Check inherited worktree bindings too.
+
+In an unlinked checkout, capture can match or create a project by Git folder name, even recreating the old name after a rename or deletion. A newly created project has a different ID and no previous memories.
 
 ## Git references and corrections
 

@@ -117,27 +117,50 @@ pub async fn get(db: &mut Db, id: &str) -> Result<Value> {
 // source deletes the receipt proving that the surviving edge has another
 // origin. Keep only the immutable event numbers for those ambiguous edges,
 // never a copy of the receipt, neighbor IDs or memory text.
-async fn finalized_links(db: &mut Db, merge_id: &str) -> Result<Vec<i64>> {
-    Ok(sqlx::query_scalar(
-        "WITH moved(src,dst,kind) AS (
-            SELECT CASE WHEN e.value->>'source'=m.source THEN m.target ELSE e.value->>'source' END,
+// Keep the event scope tied to both endpoints while they still exist.
+// A project can contain many sources whose targets moved to other scopes.
+pub(super) async fn finalize_merges(db: &mut Db, actor: &str, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let events: Vec<_> = ids.iter().map(|id| (new_id("evt"), id)).collect();
+    let inserted = sqlx::query(
+        "WITH moved(merge_id,src,dst,kind) AS (
+            SELECT m.id,
+                   CASE WHEN e.value->>'source'=m.source THEN m.target ELSE e.value->>'source' END,
                    CASE WHEN e.value->>'target'=m.source THEN m.target ELSE e.value->>'target' END,
                    e.value->>'relation'
-            FROM merges m CROSS JOIN json_each(m.edges) e
-            WHERE m.id=? AND m.source IN (e.value->>'source',e.value->>'target')
+            FROM json_each(?1) i CROSS JOIN merges m ON m.id=i.value->>1 CROSS JOIN json_each(m.edges) e
+            WHERE m.source IN (e.value->>'source',e.value->>'target')
         ), origins AS MATERIALIZED (
-            SELECT (SELECT CASE WHEN operation='relations.create'
+            SELECT merge_id,(SELECT CASE WHEN operation='relations.create'
                                     AND json_extract(details,'$.automatic')=1 THEN seq END
                     FROM activity WHERE operation IN ('relations.create','relations.delete')
                       AND resource_id=m.src AND json_extract(details,'$.target')=m.dst
                       AND json_extract(details,'$.relation')=m.kind ORDER BY seq DESC LIMIT 1) AS event
             FROM moved m WHERE src!=dst
+        ), protected AS (
+            SELECT merge_id,json_group_array(event ORDER BY event) AS links
+            FROM origins WHERE event IS NOT NULL GROUP BY merge_id
         )
-        SELECT event FROM origins WHERE event IS NOT NULL ORDER BY event",
+        INSERT INTO activity(id,actor,operation,resource_id,created_at,details)
+        SELECT i.value->>0,?2,'maintenance.finalize',m.id,?3,
+            json_object('source',m.source,'target',m.target,'source_revision',s.revision,
+                'protected_links',json(coalesce(p.links,'[]')),
+                'projects',json((SELECT json_group_array(DISTINCT project_id ORDER BY project_id)
+                            FROM memories WHERE id IN (m.source,m.target) AND project_id IS NOT NULL)))
+        FROM json_each(?1) i CROSS JOIN merges m ON m.id=i.value->>1
+        CROSS JOIN memories s ON s.id=m.source LEFT JOIN protected p ON p.merge_id=m.id",
     )
-    .bind(merge_id)
-    .fetch_all(db)
-    .await?)
+    .bind(Json(events))
+    .bind(actor)
+    .bind(now())
+    .execute(db)
+    .await?;
+    if inserted.rows_affected() != ids.len() as u64 {
+        return Err(internal());
+    }
+    Ok(())
 }
 
 pub(super) struct Edit {
@@ -148,8 +171,13 @@ pub(super) struct Edit {
 enum Change {
     Update(Fields, bool),
     Archive,
-    Restore(Option<i64>),
-    Purge { confirm: bool },
+    Restore {
+        revision: Option<i64>,
+        keep_current_project: bool,
+    },
+    Purge {
+        confirm: bool,
+    },
 }
 
 // Check the reviewed revision before interpreting the patch, in the same
@@ -199,10 +227,20 @@ impl Edit {
             }
             Mutation::Restore => {
                 let revision = obj.remove("revision").map(decode).transpose()?;
+                let keep_current_project =
+                    obj.remove("keep_current_project").map(decode).transpose()?;
+                if keep_current_project.is_some() && revision.is_none() {
+                    return Err(invalid(
+                        "keep_current_project requires a historical revision",
+                    ));
+                }
                 if !obj.is_empty() {
                     return Err(invalid("Unexpected restore fields"));
                 }
-                Change::Restore(revision)
+                Change::Restore {
+                    revision,
+                    keep_current_project: keep_current_project.unwrap_or(false),
+                }
             }
             Mutation::Purge => {
                 let confirm = obj
@@ -237,8 +275,8 @@ async fn purge(db: &mut Db, actor: &str, id: &str, expected: i64, confirm: bool)
     {
         return Err(conflict("Cannot purge a memory with incoming redirects"));
     }
-    let redirect: Option<(String, String)> =
-        sqlx::query_as("SELECT merge_id,target FROM redirects WHERE source=?")
+    let redirect: Option<String> =
+        sqlx::query_scalar("SELECT merge_id FROM redirects WHERE source=?")
             .bind(id)
             .fetch_optional(&mut *db)
             .await?;
@@ -249,21 +287,7 @@ async fn purge(db: &mut Db, actor: &str, id: &str, expected: i64, confirm: bool)
             ));
         }
         (true, None) => return Err(conflict("Expected a direct merged source")),
-        (true, Some((merge_id, target))) => {
-            // The merge and its redirect cascade with the source. Keep a
-            // content-free record of the now irreversible operation.
-            let protected_links = finalized_links(db, &merge_id).await?;
-            audit(
-                db,
-                actor,
-                "maintenance.finalize",
-                &merge_id,
-                None,
-                json!({"source":id,"target":target,"source_revision":expected,
-                        "protected_links":protected_links}),
-            )
-            .await?;
-        }
+        (true, Some(merge_id)) => finalize_merges(db, actor, &[merge_id]).await?,
         (false, None) => {}
     }
     let targets: Vec<String> =
@@ -333,12 +357,32 @@ pub(super) async fn apply(db: &mut Db, actor: &str, edit: Edit) -> Result<Edited
             m.status = Status::Archived;
             "memories.archive"
         }
-        Change::Restore(revision) => {
+        Change::Restore {
+            revision,
+            keep_current_project,
+        } => {
             if let Some(rev) = revision {
                 if rev < 1 {
                     return Err(invalid("Invalid historical revision"));
                 }
                 let mut old = load(db, &m.id, Some(rev)).await?;
+                if keep_current_project {
+                    old.project_id.clone_from(&original_project);
+                } else if let Some(project) = &old.project_id
+                    && old.project_id != original_project
+                    && !sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)",
+                    )
+                    .bind(project)
+                    .fetch_one(&mut *db)
+                    .await?
+                {
+                    return Err(AppError::new(
+                        409,
+                        "restore_project_missing",
+                        "The original project was deleted. To restore this revision in the current scope, set keep_current_project to true.",
+                    ));
+                }
                 old.revision = m.revision;
                 m = old;
             }

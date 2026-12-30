@@ -2,51 +2,13 @@ import { test, expect, type Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createServer } from 'node:net'
 import { once } from 'node:events'
-import { preview } from 'vite'
+import { expectNoOverflow, frontend, port } from './frontend'
 import { kinds, type MaintenanceStatus } from '../src/api'
 
-async function port() {
-  const socket = createServer()
-  socket.listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const address = socket.address()
-  socket.close()
-  if (!address || typeof address === 'string') throw Error('Missing test port')
-  return address.port
-}
-async function frontend(proxy: string) {
-  const n = await port()
-  const server = await preview({
-    configFile: false,
-    preview: {
-      host: '127.0.0.1',
-      port: n,
-      strictPort: true,
-      // Exercise the new build under the same policy as the embedded Axum UI.
-      headers: {
-        'Content-Security-Policy':
-          "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      },
-      proxy: { '/api': { target: proxy, changeOrigin: false } },
-    },
-  })
-  return { url: 'http://127.0.0.1:' + n, close: () => server.httpServer.close() }
-}
 async function capture(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready)
   await page.screenshot({ path: 'test-results/' + name + '.png', animations: 'disabled' })
-}
-async function expectNoOverflow(page: Page) {
-  const overflow = await page
-    .locator('html, main, .toolbar, .view, .record-list, .inspector, nav')
-    .evaluateAll((elements) =>
-      elements
-        .filter((el) => el.scrollWidth > el.clientWidth)
-        .map((el) => el.className || el.tagName),
-    )
-  expect(overflow).toEqual([])
 }
 async function expectGraphFrame(page: Page, nodes: number, edges: number) {
   const canvas = page.locator('.graph-host canvas.sigma-labels, .graph-host.overview canvas')
@@ -842,6 +804,24 @@ test('real owner session, graph and maintenance', async ({ page }) => {
     await button('Undo merge').click()
     await expect(page.locator('.event').first()).toContainText('Undid merge')
     await expect(button('Undo merge')).toHaveCount(0)
+
+    // Verify the browser's real cookie-authenticated project writes and subsequent graph refresh.
+    await sidebar(page, 'Graph').click()
+    await button('Project actions').click()
+    await page.getByRole('menuitem', { name: 'Rename project' }).click()
+    await page.getByLabel('Project name').fill('Release tools')
+    await button('Rename project').click()
+    await expect(page.getByLabel('Project scope').locator('option:checked')).toHaveText(
+      'Release tools',
+    )
+    await button('Project actions').click()
+    await page.getByRole('menuitem', { name: 'Delete project' }).click()
+    await expect(page.getByRole('dialog')).toContainText('32 memories')
+    await page.getByRole('textbox', { name: 'Type Release tools to confirm' }).fill('Release tools')
+    await button('Delete project').click()
+    await expect(page).toHaveURL(server.url + '/graph')
+    await expectGraphFrame(page, 1, 0)
+    await expect(page.getByLabel('Project scope')).toHaveValue('')
     await page.getByTitle('Sign out').click()
     await expect
       .poll(async () => (await page.request.get(server.url + '/api/1.0/projects')).status())
