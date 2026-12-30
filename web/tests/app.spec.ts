@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { once } from 'node:events'
 import { expectNoOverflow, frontend, port } from './frontend'
@@ -458,6 +458,9 @@ test('graph and browse show saved references and only copy a safe local check', 
 test('unknown projects and unknown pages fall back independently', async ({ page }) => {
   const server = await frontend('http://127.0.0.1:1')
   try {
+    await page.route('**/api/1.0/admin/updates', (route) =>
+      route.fulfill({ json: { installed_version: '1.0.0', latest_tag: null } }),
+    )
     await page.route('**/api/1.0/projects', (route) =>
       route.fulfill({ json: { projects: [{ id: 'p', name: 'Project' }] } }),
     )
@@ -519,6 +522,8 @@ test('real owner session, graph and maintenance', async ({ page }) => {
   })
   const server = await frontend(url)
   execFileSync(exe, ['init'], { env, stdio: 'ignore', cwd: home })
+  // Exercise the real owner endpoint without contacting GitHub.
+  writeFileSync(home + '/config.toml', '[server]\ncheck_for_updates = false\n')
   const child = spawn(exe, ['serve', '--bind', address], { env, stdio: 'ignore', cwd: home })
   try {
     await expect
@@ -535,7 +540,14 @@ test('real owner session, graph and maintenance', async ({ page }) => {
       .getByLabel('Owner token', { exact: true })
       .fill(readFileSync(home + '/owner.token', 'utf8').trim())
     const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const updateCheck = page.waitForResponse('**/api/1.0/admin/updates')
     await button('Sign in').click()
+    const updates = await updateCheck
+    expect(updates.status()).toBe(200)
+    expect(await updates.json()).toEqual({
+      installed_version: expect.stringMatching(/^\d+\.\d+\.\d+$/),
+      latest_tag: null,
+    })
     await expect(button('Create first memory')).toBeVisible()
     await capture(page, 'empty')
     await page.reload()

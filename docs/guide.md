@@ -8,6 +8,16 @@ anki-client get ID
 
 The nearest `.anki.toml` selects the project. A linked Git worktree without its own binding can inherit the main worktree’s `.anki.toml`. Search includes shared memories. Without a project, reads and saves default to shared. Use `--shared` for shared notes only. Run `anki-client --help` for commands or open the [local OpenAPI reference](http://127.0.0.1:7391/api/1.0/openapi.json).
 
+## Update notifications
+
+When you open the web app as the owner, it asks your Anki server about updates. If a newer stable release is available, the notification shows both the installed and available versions. **View release notes** opens the release on GitHub in a new tab. Anki never installs updates automatically.
+
+**Dismiss** saves the release version in this browser’s local storage. Checks continue, but the notification stays hidden until a newer release appears. If storage is blocked or cleared, the same notification can appear again.
+
+By default, the server asks GitHub’s public API for the latest stable release of `Primexz/anki`. GitHub sees the request’s source IP address. Anki sends no credentials, memories or installed version. The server caches successful checks for 15 minutes and failures for two minutes. Failed checks are silent.
+
+To stop the server from contacting GitHub for updates, set `check_for_updates = false` under `[server]` in the server’s `~/.anki/config.toml` and restart the server. For the [Debian or Ubuntu service](../deploy/README.md#check-the-service), use `/var/lib/anki/config.toml`. The web app still asks your server, which returns the installed version and no release tag.
+
 ## Agents
 
 Check `.anki.toml` before [connecting an agent](../README.md#connect-an-agent). To link an existing project, run `anki-client project list` then `anki-client project use ID`. Without a binding, capture can match or create a project by Git folder name. Unrelated clones can collide.

@@ -68,6 +68,7 @@ enum Route {
     SignIn,
     Logout,
     Status,
+    Updates,
     Metrics,
     MaintenanceStatus,
     MaintenanceTest,
@@ -96,6 +97,7 @@ impl Route {
             SignIn => "login",
             Logout => "logout",
             Status => "status",
+            Updates => "updates",
             Metrics => "metrics",
             MaintenanceStatus => "maintenance.status",
             MaintenanceTest => "maintenance.test",
@@ -171,6 +173,7 @@ routes! {
     POST "/admin/maintenance/run" MaintenanceRun, Owner;
     POST "/admin/maintenance/reorganize" MaintenanceReorganize, Owner;
     GET "/admin/overview" Overview, Owner;
+    GET "/admin/updates" Updates, Owner;
     PUT "/admin/settings" SettingsUpdate, Owner;
     GET "/admin/credentials" CredentialsList, Owner;
     POST "/admin/credentials" CredentialsCreate, Owner;
@@ -431,6 +434,7 @@ fn validate(endpoint: Endpoint, headers: &HeaderMap, input: &mut Value, path: &s
         EmbeddingsAction
         | EmbeddingsStatus
         | Status
+        | Updates
         | Logout
         | Domain(Operation::Reindex)
         | CredentialsRevoke
@@ -643,6 +647,14 @@ async fn dispatch(app: App, endpoint: Endpoint, request: Request) -> Result<Resp
             json!({"version":env!("CARGO_PKG_VERSION"),"api_version":"1.0","status":"ok","actor":actor.0,"capture":true,"maintenance":false,"background_maintenance":true})
         }
         Metrics => return render_metrics(&app).await,
+        Updates => {
+            let latest = if app.config.server.check_for_updates {
+                app.updates.latest_tag().await
+            } else {
+                None
+            };
+            json!({"installed_version":env!("CARGO_PKG_VERSION"),"latest_tag":latest})
+        }
         Overview => settings::overview(&app).await?,
         SettingsUpdate => settings::update(&app, input).await?,
         CredentialsList | CredentialsCreate | CredentialsRevoke => {

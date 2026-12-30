@@ -305,6 +305,15 @@ pub async fn openapi() -> Json<Value> {
             op.into()
         };
         let content = match op {
+            "updates" => json!({"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["installed_version","latest_tag"],
+                "properties":{
+                    "installed_version":{"type":"string","description":"Running Anki version without a v prefix."},
+                    "latest_tag":{"type":["string","null"],"maxLength":65,
+                        "pattern":r"^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$",
+                        "description":"Latest stable Primexz/anki release tag, including the v prefix. Null when checks are disabled or unavailable."}
+                }
+            }}}),
             "projects.rename" => json!({"application/json":{"schema":{
                 "type":"object","additionalProperties":false,"required":["id","name"],
                 "properties":properties("id name")

@@ -156,10 +156,12 @@ button:disabled {
   border-color: #4277eb;
   color: var(--accent-ink);
   font-weight: 550;
-  &:enabled:hover {
+  &:enabled:hover,
+  &:any-link:hover {
     background: #1d53cb;
   }
-  &:enabled:active {
+  &:enabled:active,
+  &:any-link:active {
     background: #1847b1;
   }
 }
@@ -357,6 +359,14 @@ footer {
 dialog footer {
   border-top: 1px solid var(--line);
   padding-top: 16px;
+}
+.update-notice p {
+  text-wrap: balance;
+}
+@media (max-width: 359px) {
+  .update-notice footer > * {
+    width: 100%;
+  }
 }
 :where(.rows) > button {
   width: 100%;

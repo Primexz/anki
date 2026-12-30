@@ -44,6 +44,8 @@ import { Activity, MergeDialog, Review, useGraph } from './Maintenance'
 import { Settings } from './Settings'
 import { Library, Retrieval, SearchDialog } from './Browse'
 import { ProjectActions } from './ProjectActions'
+import { UpdateDialog } from './UpdateDialog'
+import { readPreference, savePreference } from './preferences'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })
 function Login({ done }: { done: () => void }) {
@@ -532,7 +534,7 @@ function Workspace({ projects: canonical, projectError, logout }: WorkspaceProps
             className="nav-item"
             onClick={() => {
               const mode = light ? 'dark' : 'light'
-              localStorage.setItem('anki-theme', mode)
+              savePreference('anki-theme', mode)
               document.documentElement.dataset.theme = mode
               theme(!light)
             }}
@@ -683,6 +685,7 @@ function Workspace({ projects: canonical, projectError, logout }: WorkspaceProps
       <div role="status" className="project-notice surface">
         {notice?.message}
       </div>
+      <UpdateDialog blocked={menu || !!modal} />
       {modal === 'search' && (
         <SearchDialog
           scope={readScope}
@@ -752,7 +755,7 @@ function App() {
     )
   return <Loading />
 }
-document.documentElement.dataset.theme = localStorage.getItem('anki-theme') || 'dark'
+document.documentElement.dataset.theme = readPreference('anki-theme') || 'dark'
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
     <App />

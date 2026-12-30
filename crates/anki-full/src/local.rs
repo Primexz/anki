@@ -14,6 +14,8 @@ fn default_config() -> String {
         r#"[server]
 bind = "127.0.0.1:7391"
 allowed_hosts = []
+# Check GitHub for new releases when the owner opens the web UI.
+check_for_updates = true
 
 [client]
 url = "http://127.0.0.1:7391"
