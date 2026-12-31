@@ -6,7 +6,7 @@ mod memory;
 use anki_client_core::{ApiError, Client, Config, Profile, project_in, segment};
 use anyhow::{Context, Result, ensure};
 use args::Cli;
-pub use args::Command;
+pub use args::{Command, Project};
 use clap::{CommandFactory, FromArgMatches, Subcommand};
 use memory::{omit_null, revision, text};
 use serde_json::{Value, json};
@@ -89,7 +89,7 @@ fn render(value: &Value, json: bool, terminal: bool) -> Result<String> {
     Ok(terminal_safe(text, terminal))
 }
 
-fn terminal_safe(text: String, terminal: bool) -> String {
+pub fn terminal_safe(text: String, terminal: bool) -> String {
     if !terminal {
         return text;
     }
@@ -107,6 +107,14 @@ fn terminal_safe(text: String, terminal: bool) -> String {
 }
 
 pub async fn run<C: Subcommand>(profile: Profile, command: Command) -> Result<Option<Value>> {
+    run_with_project::<C, _>(profile, command, local::project).await
+}
+
+pub async fn run_with_project<C: Subcommand, P: Subcommand>(
+    profile: Profile,
+    command: Command<P>,
+    project: impl AsyncFnOnce(&Client, P) -> Result<Value>,
+) -> Result<Option<Value>> {
     use Command::*;
     let output = match command {
         Completions { shell } => {
@@ -129,7 +137,7 @@ pub async fn run<C: Subcommand>(profile: Profile, command: Command) -> Result<Op
         command => {
             let dir = profile.home()?;
             let client = Client::from_home(&dir, profile == Profile::Client)?;
-            remote(&client, &dir, command).await?
+            remote(&client, &dir, command, project).await?
         }
     };
     Ok(Some(output))
@@ -145,10 +153,15 @@ async fn fetch(client: &Client, path: &str, params: Value) -> Result<Value> {
         .await
 }
 
-async fn remote(client: &Client, dir: &Path, command: Command) -> Result<Value> {
+async fn remote<P: Subcommand>(
+    client: &Client,
+    dir: &Path,
+    command: Command<P>,
+    project: impl AsyncFnOnce(&Client, P) -> Result<Value>,
+) -> Result<Value> {
     use Command::*;
     match command {
-        Project(action) => local::project(client, action).await,
+        Project(action) => project(client, action).await,
         Remember {
             fields,
             idempotency_key,

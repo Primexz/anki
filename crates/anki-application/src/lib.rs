@@ -7,6 +7,7 @@ mod error;
 mod graph;
 mod maintenance;
 mod memory;
+mod projects;
 mod read;
 mod review;
 mod storage;
@@ -148,7 +149,7 @@ async fn audit(
 ) -> Result<()> {
     // Capture scope at event time. Moving or purging a memory must not
     // accidentally expose its old activity in the shared feed.
-    let projects: Vec<String> = if op == "projects.create" {
+    let projects: Vec<String> = if op.starts_with("projects.") {
         vec![id.to_owned()]
     } else {
         sqlx::query_scalar("SELECT DISTINCT project_id FROM memories WHERE id IN (?,?,?) AND project_id IS NOT NULL ORDER BY project_id")

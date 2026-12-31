@@ -227,6 +227,8 @@ impl std::error::Error for ReviewExpired {}
 enum Status {
     Preparing,
     Pending,
+    // Local "no durable facts" answer awaiting the first Stop, never a send.
+    Skipped,
     Reminded,
     Complete,
     Superseded,
@@ -242,6 +244,9 @@ struct Review {
     // Start of the current window. Keep the existing on-disk field name.
     created: SystemTime,
     status: Status,
+    // Keep only the prompt signal, and only while a local skip could need it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recheck: bool,
     batch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     send_hints: Option<bool>,
@@ -283,13 +288,15 @@ impl Review {
             && self.turn.as_deref().is_none_or(is_digest)
             && is_digest(&self.scope)
             && self.batch.as_deref().is_none_or(is_digest)
+            && (self.status != Status::Skipped || (self.git.is_none() && self.send_hints.is_none()))
             && self.git.as_ref().is_none_or(|fields| {
                 self.batch.is_some()
                     && fields.len() <= 16
                     && fields.iter().all(enrichment::Generated::valid)
             })
             && (self.batch.is_some()
-                || (!self.legacy_assignment && self.status != Status::Complete))
+                || (!self.legacy_assignment
+                    && !matches!(self.status, Status::Complete | Status::Skipped)))
     }
 }
 
@@ -466,6 +473,7 @@ fn retire(reviews: &mut Vec<Review>, session: &str) {
     reviews.retain(|r| r.session != session || r.turn.is_some());
     for r in reviews.iter_mut().filter(|r| r.session == session) {
         r.status = Status::Superseded;
+        r.recheck = false;
         r.git = None;
     }
 }
@@ -494,7 +502,7 @@ pub fn prepare_prompt(
 
 /// Activate only the generation that started this request. A late response
 /// must never create a new review or supersede a later prompt.
-pub fn activate_prompt(home: &Path, id: Uuid, cwd: &Path) -> Result<()> {
+pub fn activate_prompt(home: &Path, id: Uuid, cwd: &Path, recheck: bool) -> Result<()> {
     let scope = scope(cwd)?;
     edit(home, |reviews, _| {
         let review = reviews
@@ -502,6 +510,7 @@ pub fn activate_prompt(home: &Path, id: Uuid, cwd: &Path) -> Result<()> {
             .find(|r| r.id == id && r.status == Status::Preparing && r.scope == scope)
             .context("stale prompt")?;
         review.status = Status::Pending;
+        review.recheck = recheck;
         Ok(())
     })
 }
@@ -559,6 +568,7 @@ fn start(
             scope,
             created: now,
             status: initial,
+            recheck: false,
             batch: None,
             send_hints: None,
             git: None,
@@ -573,6 +583,37 @@ fn current(reviews: &mut [Review], id: Uuid) -> Result<&mut Review> {
         .iter_mut()
         .find(|r| r.id == id && !matches!(r.status, Status::Preparing | Status::Superseded))
         .context("invalid or expired review")
+}
+
+/// Bind a local skip in one transaction. Its digest cannot match a reservation
+/// for a save or a focus hint, even after an interrupted network request.
+pub fn skip_review(
+    home: &Path,
+    review_id: Uuid,
+    cwd: &Path,
+    reason: &[u8],
+    reconsider: bool,
+) -> Result<()> {
+    let scope = scope(cwd)?;
+    let hash = digest(&[b"skip", reason]);
+    ensure!(enabled(home)?, "automatic capture disabled");
+    update(home, Some((review_id, &scope)), |reviews, now| {
+        let review = current(reviews, review_id)?;
+        ensure!(review.scope == scope, "review scope mismatch");
+        if let Some(reserved) = &review.batch {
+            ensure!(reserved == &hash, "review batch mismatch");
+            return Ok(());
+        }
+        review.start_retry_window(now);
+        review.batch = Some(hash);
+        review.status = if reconsider && review.status == Status::Pending {
+            Status::Skipped
+        } else {
+            review.recheck = false;
+            Status::Complete
+        };
+        Ok(())
+    })
 }
 
 /// Reserve the digest under the same lock as completion. An interrupted save
@@ -602,6 +643,7 @@ fn reserve_review(
                 "missing review reservation"
             );
             review.start_retry_window(now);
+            review.recheck = false;
             review.batch = Some(hash);
             review.git = enrich.then(Vec::new);
         }
@@ -642,7 +684,10 @@ pub fn complete(home: &Path, review_id: Uuid, batch: &[u8]) -> Result<()> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Reminder(pub Uuid);
+pub struct Reminder {
+    pub id: Uuid,
+    pub reconsidering: bool,
+}
 
 impl Reminder {
     /// Stop waits for a status response after consuming its reminder.
@@ -655,7 +700,7 @@ impl Reminder {
         update(home, None, |reviews, _| {
             Ok(reviews
                 .iter()
-                .any(|r| r.id == self.0 && r.scope == scope && r.status == Status::Reminded))
+                .any(|r| r.id == self.id && r.scope == scope && r.status == Status::Reminded))
         })
     }
 }
@@ -666,7 +711,7 @@ pub fn request_review(
     session_id: &str,
     turn_id: Option<&str>,
 ) -> Result<Option<Uuid>> {
-    Ok(take_reminder(home, provider, session_id, turn_id, None)?.map(|r| r.0))
+    Ok(take_reminder(home, provider, session_id, turn_id, None, false)?.map(|r| r.id))
 }
 
 /// Atomically consume this turn's only reminder.
@@ -676,8 +721,16 @@ pub fn request_reminder(
     session_id: &str,
     turn_id: Option<&str>,
     cwd: &Path,
+    reported_changes: bool,
 ) -> Result<Option<Reminder>> {
-    take_reminder(home, provider, session_id, turn_id, Some(scope(cwd)?))
+    take_reminder(
+        home,
+        provider,
+        session_id,
+        turn_id,
+        Some(scope(cwd)?),
+        reported_changes,
+    )
 }
 
 fn take_reminder(
@@ -686,20 +739,42 @@ fn take_reminder(
     session_id: &str,
     turn_id: Option<&str>,
     scope: Option<String>,
+    reported_changes: bool,
 ) -> Result<Option<Reminder>> {
     let (session, turn) = identity(provider, session_id, turn_id)?;
     let mode = mode(home)?;
     ensure!(mode != AutomationMode::Off, "automatic capture disabled");
     update(home, None, |reviews, now| {
-        Ok(reviews
+        let Some(review) = reviews
             .iter_mut()
-            .find(|r| r.session == session && r.turn == turn && r.status == Status::Pending)
+            .find(|r| {
+                r.session == session
+                    && r.turn == turn
+                    && matches!(r.status, Status::Pending | Status::Skipped)
+            })
             .filter(|r| scope.as_ref().is_none_or(|expected| expected == &r.scope))
-            .map(|r| {
-                r.start_retry_window(now);
-                r.status = Status::Reminded;
-                Reminder(r.id)
-            }))
+        else {
+            return Ok(None);
+        };
+        let reconsidering = review.status == Status::Skipped;
+        if reconsidering {
+            if !review.recheck && !reported_changes {
+                review.status = Status::Complete;
+                return Ok(None);
+            }
+            // Only a local skip may get a new ID. A late retry of the first
+            // answer cannot consume the follow-up or extend its deadline.
+            review.id = Uuid::new_v4();
+            review.batch = None;
+        } else {
+            review.start_retry_window(now);
+        }
+        review.recheck = false;
+        review.status = Status::Reminded;
+        Ok(Some(Reminder {
+            id: review.id,
+            reconsidering,
+        }))
     })
 }
 

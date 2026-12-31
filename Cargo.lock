@@ -48,7 +48,7 @@ checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
 name = "anki-application"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-domain",
  "anki-retrieval",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "anki-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-client-core",
  "anki-hooks",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "anki-client"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-cli",
  "anki-client-core",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "anki-client-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-domain",
  "anyhow",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anki-domain"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "jiff",
  "pulldown-cmark",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "anki-embeddings"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "fastembed",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "anki-full"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-cli",
  "anki-client-core",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "anki-hooks"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-client-core",
  "anki-domain",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "anki-mcp"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-client-core",
  "anki-domain",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "anki-retrieval"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-domain",
  "anki-embeddings",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "anki-server"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anki-application",
  "anki-domain",
@@ -661,7 +661,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -917,7 +917,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "fastembed"
-version = "8.1.1"
+version = "8.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d395623528e378504e471413388fbecbdc2efa118c271038ab44635c32cc5b3"
+checksum = "9079e365240f4191222f37f38e3f0fb5342fd39d7f770b32dbfefcf591575777"
 dependencies = [
  "ndarray",
  "ort",
@@ -1517,7 +1517,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2248,7 +2248,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2665,7 +2665,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3238,7 +3238,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3930,7 +3930,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

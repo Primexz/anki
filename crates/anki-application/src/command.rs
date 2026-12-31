@@ -8,6 +8,8 @@ struct Project {
 
 enum Command {
     Project(Project),
+    RenameProject(projects::Rename),
+    DeleteProject(projects::Delete),
     Create(memory::Fields),
     Edit(Box<memory::Edit>),
     Link(graph::LinkAction, graph::Change),
@@ -20,6 +22,7 @@ enum Command {
 #[serde(untagged)]
 enum Outcome {
     Project { id: String, name: String },
+    DeletedProject(projects::Deleted),
     Created(Memory),
     Edited(memory::Edited),
     Link(graph::Edge),
@@ -32,6 +35,8 @@ impl Command {
     async fn parse(db: &mut Db, kind: Mutation, input: Value) -> Result<Self> {
         Ok(match kind {
             Mutation::Project => Self::Project(decode(input)?),
+            Mutation::RenameProject => Self::RenameProject(decode(input)?),
+            Mutation::DeleteProject => Self::DeleteProject(decode(input)?),
             Mutation::Create => Self::Create(memory::creation(input)?),
             Mutation::Update | Mutation::Archive | Mutation::Restore | Mutation::Purge => {
                 Self::Edit(Box::new(memory::Edit::parse(db, kind, input).await?))
@@ -50,6 +55,13 @@ impl Command {
                 let name = anki_domain::label(&project.name, 128)?;
                 let id = create_project(db, actor, &name).await?;
                 Outcome::Project { id, name }
+            }
+            Self::RenameProject(request) => {
+                let (id, name) = projects::rename(db, actor, request).await?;
+                Outcome::Project { id, name }
+            }
+            Self::DeleteProject(request) => {
+                Outcome::DeletedProject(projects::delete(db, actor, request).await?)
             }
             Self::Create(fields) => Outcome::Created(memory::insert(db, actor, fields).await?),
             Self::Edit(edit) => Outcome::Edited(memory::apply(db, actor, *edit).await?),

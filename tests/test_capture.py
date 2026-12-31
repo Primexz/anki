@@ -23,6 +23,7 @@ FIX = {"kind": "fix", "title": "Cache invalidation",
 PREFERENCE = {"kind": "preference", "title": "Review style",
               "content": "I prefer short code reviews grouped by severity."}
 EMPTY = {"saved": 0, "duplicates": 0, "ids": [], "project_id": None}
+SKIP = {"memories": [], "skip_reason": "no_durable_facts"}
 SECRET = "api_key = synthetic_test_string"
 PROVIDERS = {"codex": ".codex/hooks.json", "claude": ".claude/settings.json"}
 
@@ -64,7 +65,7 @@ class CaptureCase(unittest.TestCase):
         if enabled:
             self.assertIn("review_id", instructions)
             schema = tools["anki_capture"]["inputSchema"]
-            self.assertEqual(set(schema["properties"]), {"memories", "review_id", "focus_ids"})
+            self.assertEqual(set(schema["properties"]), {"memories", "review_id", "focus_ids", "skip_reason"})
             self.assertEqual(schema["properties"]["focus_ids"]["maxItems"], 8)
             self.assertNotIn("anki_maintain", tools["anki_capture"]["description"])
             self.assertEqual(schema["required"], ["memories"])
@@ -106,9 +107,8 @@ class CaptureCase(unittest.TestCase):
             self.assertNotIn(value, proc.stdout)
         return json.loads(proc.stdout) if proc.stdout else None
 
-    def prompt(self, provider, **options):
-        result = self.hook(provider, "UserPromptSubmit",
-                           prompt="Please review SQLite private-prompt", **options)
+    def prompt(self, provider, prompt="Please review SQLite private-prompt", **options):
+        result = self.hook(provider, "UserPromptSubmit", prompt=prompt, **options)
         self.assertIsNotNone(result, "Missing UserPromptSubmit context")
         output = result["hookSpecificOutput"]
         self.assertEqual(output["hookEventName"], "UserPromptSubmit")
@@ -118,8 +118,8 @@ class CaptureCase(unittest.TestCase):
         self.assertIsNotNone(match)
         return str(uuid.UUID(match.group(1)))
 
-    def stop(self, provider, **options):
-        return self.hook(provider, "Stop", last_assistant_message="private-output", **options)
+    def stop(self, provider, message="private-output", **options):
+        return self.hook(provider, "Stop", last_assistant_message=message, **options)
 
 
 class Capture(CaptureCase):
@@ -218,7 +218,7 @@ class Capture(CaptureCase):
     def test_mcp_git_basename_and_explicit_nearest_link(self):
         nested = self.checkout()
         client = self.mcp(nested)
-        self.assertEqual(client.call("anki_capture", {"memories": []}), EMPTY)
+        self.assertEqual(client.call("anki_capture", SKIP), EMPTY)
         pref = client.call("anki_capture", {"memories": [PREFERENCE]})
         self.assertIsNone(pref["project_id"])
         self.assertEqual(self.projects(), [])
@@ -257,7 +257,7 @@ class Capture(CaptureCase):
                 self.assertNotIn(str(self.lab.root), failure)
         self.assertEqual(self.memories(), [])
         self.assertEqual(self.projects(), [])
-        self.assertEqual(client.call("anki_capture", {"memories": []}), EMPTY)
+        self.assertEqual(client.call("anki_capture", SKIP), EMPTY)
         shared = client.call("anki_capture", {"memories": [PREFERENCE]})
         self.assertEqual(shared["saved"], 1)
         self.assertIsNone(self.api("GET", "/memories/" + shared["ids"][0])["project_id"])
@@ -267,6 +267,11 @@ class Capture(CaptureCase):
         body = {"memories": [PREFERENCE]}
         invalid = {
             "missing memories": {},
+            "missing reason": {"memories": []},
+            "missing reason with hints": {"memories": [], "focus_ids": ["mem_a"]},
+            "free text reason": {**SKIP, "skip_reason": SECRET},
+            "null reason": {**SKIP, "skip_reason": None},
+            "reason with memories": {**body, "skip_reason": "already_known"},
             "maintenance decision": {**body, "decisions": [{"action": "skip"}]},
             "null focus": {**body, "focus_ids": None},
             "invalid focus": {**body, "focus_ids": [SECRET]},
@@ -301,14 +306,71 @@ class Capture(CaptureCase):
         self.lab.cli("hooks", "install", "codex")
         review = self.prompt("codex")
         client = self.mcp()
-        empty = {"review_id": review, "memories": []}
+        empty = {**SKIP, "review_id": review}
         self.assertEqual(client.call("anki_capture", empty), EMPTY)
         # A retry may come from a restarted MCP process.
         retry = self.mcp()
         self.assertEqual(retry.call("anki_capture", empty), EMPTY)
-        retry.call("anki_capture", {**empty, "memories": [PREFERENCE]}, error=True)
+        retry.call("anki_capture", {"review_id": review, "memories": [PREFERENCE]}, error=True)
         self.assertEqual(self.memories(), [])
         self.assertIsNone(self.stop("codex"))
+
+    def test_skip_requires_a_reason_before_reserving_the_review(self):
+        self.lab.cli("hooks", "install", "codex")
+        client = self.mcp()
+        review = self.prompt("codex")
+        for args in [{"memories": []}, {**SKIP, "memories": [PREFERENCE]}]:
+            error = client.call("anki_capture", {**args, "review_id": review}, error=True)
+            self.assertIn("skip_reason", error)
+        saved = client.call("anki_capture", {"memories": [PREFERENCE], "review_id": review})
+        self.assertEqual(saved["saved"], 1)
+        self.assertIsNone(self.stop("codex", message="Fixed the issue and added tests."))
+
+    def test_one_recheck_can_save_or_skip_on_either_provider(self):
+        self.lab.cli("hooks", "install", "all")
+        client = self.mcp()
+        for provider in PROVIDERS:
+            for save in [False, True]:
+                with self.subTest(provider=provider, save=save):
+                    options = {"turn": str(uuid.uuid4())} if provider == "codex" else {}
+                    # Exercise prompt and Stop signals independently.
+                    prompt = "Use pnpm instead of Bun. private-prompt" if save else "Please review."
+                    message = "private-output" if save else "Fixed private-output and added tests."
+                    review = self.prompt(provider, prompt=prompt, **options)
+                    skip = {**SKIP, "review_id": review}
+                    self.assertEqual(client.call("anki_capture", skip), EMPTY)
+                    self.assertEqual(client.call("anki_capture", skip), EMPTY)
+                    self.assertIsNone(self.stop(provider, session="unrelated", **options))
+                    self.assertIsNone(self.stop(provider, stop_hook_active=True, **options))
+                    reply = self.stop(provider, message=message, **options)
+                    self.assertEqual(reply["decision"], "block")
+                    self.assertIn("Recheck", reply["reason"])
+                    self.assertIn("skip_reason", reply["reason"])
+                    new, = re.findall(r"review_id=([0-9a-f-]{36})", reply["reason"])
+                    self.assertNotEqual(review, new)
+                    self.assertIsNone(self.hook(provider, "UserPromptSubmit", prompt=reply["reason"]))
+                    self.assertIsNone(self.stop(provider, message=message, **options))
+                    client.call("anki_capture", skip, error=True)
+                    preference = {**PREFERENCE, "content": f"Use pnpm for {provider} examples."}
+                    args = {"memories": [preference]} if save else SKIP
+                    result = client.call("anki_capture", {**args, "review_id": new})
+                    self.assertEqual(result["saved"], int(save))
+                    self.assertIsNone(self.stop(provider, message=message, **options))
+        self.assertEqual(len(self.memories()), 2)
+        state = (self.lab.home / "capture-reviews.json").read_text()
+        for private in ["private-output", "private-prompt", "pnpm", "no_durable_facts"]:
+            self.assertNotIn(private, state)
+
+    def test_known_unverified_and_sensitive_skips_are_final(self):
+        self.lab.cli("hooks", "install", "codex")
+        client = self.mcp()
+        for reason in ["already_known", "insufficient_evidence", "sensitive_content"]:
+            review = self.prompt("codex", prompt="Implement the plan.")
+            args = {"memories": [], "review_id": review, "skip_reason": reason}
+            self.assertEqual(client.call("anki_capture", args), EMPTY)
+            client.call("anki_capture", {**SKIP, "review_id": review}, error=True)
+            self.assertIsNone(self.stop("codex", message="Implemented the fix and added tests."))
+        self.assertEqual(self.memories(), [])
 
     def age_review(self, review, seconds):
         # Age the fixture config too, so the review still postdates it.
@@ -371,7 +433,7 @@ class Capture(CaptureCase):
                 if provider == "codex":
                     options["turn"] = "turn-empty"
                 first = self.prompt(provider, **options)
-                args = {"review_id": first, "memories": []}
+                args = {**SKIP, "review_id": first}
                 self.assertEqual(client.call("anki_capture", args), EMPTY)
                 self.assertIsNone(self.stop(provider, **options))
                 if provider == "codex":
@@ -410,7 +472,7 @@ class Capture(CaptureCase):
                 self.assertNotEqual(current, old)
                 client.call("anki_capture", {"review_id": old, "memories": [PREFERENCE]}, error=True)
                 # MCP-only use must not acknowledge an unrelated guarded turn.
-                self.assertEqual(client.call("anki_capture", {"memories": []}), EMPTY)
+                self.assertEqual(client.call("anki_capture", SKIP), EMPTY)
                 self.assertIsNone(self.stop(provider, session="another-session"))
                 reply = self.stop(provider)
                 self.assertEqual(set(reply), {"decision", "reason"})
@@ -421,7 +483,7 @@ class Capture(CaptureCase):
                 self.assertIsNone(self.stop(provider, stop_hook_active=True))
                 self.assertIsNone(self.hook(provider, "UserPromptSubmit", prompt=reply["reason"]))
                 self.assertIsNone(self.stop(provider))
-                args = {"review_id": current, "memories": []}
+                args = {**SKIP, "review_id": current}
                 self.assertEqual(client.call("anki_capture", args), EMPTY)
                 self.assertIsNone(self.stop(provider))
         self.assertEqual(len(reasons), 1)
@@ -678,13 +740,13 @@ class CaptureHints(ObservedCaptureCase):
             hits = client.call("anki_search", {"query": "SQLite"})["results"]
             focus = [hit["id"] for hit in hits]
             self.assertEqual(focus, [record["id"]])
-            args = {"review_id": review, "memories": [], "focus_ids": focus + focus}
+            args = {**SKIP, "review_id": review, "focus_ids": focus + focus}
             receipt = client.call("anki_capture", args)
             self.assertEqual(receipt, EMPTY)
             retry = self.mcp(extra=env)
             self.assertEqual(retry.call("anki_capture", {**args, "focus_ids": focus}), receipt)
             retry.call("anki_capture", {**args, "focus_ids": []}, error=True)
-            retry.call("anki_capture", {**args, "memories": [DECISION]}, error=True)
+            retry.call("anki_capture", {"review_id": review, "memories": [DECISION]}, error=True)
             sent = [(body, key) for path, body, key in requests if path == "/capture"]
             self.assertTrue(sent)
             for body, key in sent:

@@ -156,10 +156,12 @@ button:disabled {
   border-color: #4277eb;
   color: var(--accent-ink);
   font-weight: 550;
-  &:enabled:hover {
+  &:enabled:hover,
+  &:any-link:hover {
     background: #1d53cb;
   }
-  &:enabled:active {
+  &:enabled:active,
+  &:any-link:active {
     background: #1847b1;
   }
 }
@@ -358,6 +360,14 @@ dialog footer {
   border-top: 1px solid var(--line);
   padding-top: 16px;
 }
+.update-notice p {
+  text-wrap: balance;
+}
+@media (max-width: 359px) {
+  .update-notice footer > * {
+    width: 100%;
+  }
+}
 :where(.rows) > button {
   width: 100%;
   min-height: max(40px, var(--control-size));
@@ -480,10 +490,89 @@ dialog .rows > p {
   padding: 0 var(--gutter) 0 calc(var(--gutter) - 8px);
   border-bottom: 1px solid var(--border);
 }
+.project-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-right: auto;
+}
+.project-controls > button[aria-expanded='true'] {
+  background: var(--active);
+}
+.project-menu {
+  --menu-width: min(202px, 100vw - 72px);
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 4px);
+  left: max(0px, 100% - var(--menu-width));
+  width: var(--menu-width);
+  max-height: calc(100dvh - var(--bar-height) - 8px);
+  overflow: auto;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+.project-menu button {
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  padding-inline: 10px;
+  gap: 10px;
+  font-weight: 450;
+  outline-offset: -2px;
+}
+.project-menu hr {
+  margin: 4px;
+  border-color: var(--line);
+}
+.project-danger {
+  color: var(--constraint);
+}
+dialog .project-danger {
+  background: #b42332;
+  border-color: #cf3948;
+  color: white;
+}
+dialog .project-danger:enabled:hover {
+  background: #991b28;
+}
+.project-counts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--fill);
+  font-variant-numeric: tabular-nums;
+}
+.project-counts dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.project-counts dd {
+  font-weight: 600;
+}
+.project-notice {
+  position: fixed;
+  z-index: 4;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+  pointer-events: none;
+}
+.project-notice:not(:empty) {
+  padding: 10px 16px;
+}
+.project-notice:empty {
+  border: 0;
+}
 .scope {
   position: relative;
   min-width: 0;
-  margin-right: auto;
 }
 .scope svg {
   position: absolute;

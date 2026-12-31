@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense } from 'react'
 import {
@@ -62,9 +62,28 @@ export function Editor({ ref, entry, scope, projects, close, saved }: EditorProp
   const [refs, setRefs] = useState<Reference[]>(entry?.references ?? [])
   const save = useAction()
   const create = useIdempotentPost<Entry>('/memories')
+  const client = useQueryClient()
+  const [originalDeleted, setOriginalDeleted] = useState(false)
+  const [destinationChosen, setDestinationChosen] = useState(false)
   const [project, setProject] = useState(
     entry ? (entry.project_id ?? '') : scope === '*' ? '' : scope,
   )
+  // An entry can arrive ahead of the project list. Keep its original ID usable until
+  // we observe it in the list or the server rejects that destination.
+  const [unlisted, setUnlisted] = useState(() =>
+    entry?.project_id && !projects.some((p) => p.id === entry.project_id) ? entry.project_id : null,
+  )
+  useLayoutEffect(() => {
+    if (unlisted && projects.some((p) => p.id === unlisted)) setUnlisted(null)
+  }, [projects, unlisted])
+  const listed = projects.some((p) => p.id === project)
+  const missingProject = !!project && !listed && project !== unlisted
+  const chooseDestination = originalDeleted && !destinationChosen
+  // A project refresh can normalize the route while a save is in flight.
+  const onSaved = useRef(saved)
+  useLayoutEffect(() => {
+    onSaved.current = saved
+  }, [saved])
   const dirty = useRef(false)
   const saving = useRef(false)
   function canDismiss() {
@@ -75,17 +94,17 @@ export function Editor({ ref, entry, scope, projects, close, saved }: EditorProp
     if (canDismiss()) close()
   }
   return (
-    <Dialog wide title={entry ? 'Edit memory' : 'New memory'} close={dismiss}>
+    <Dialog wide title={entry ? 'Edit memory' : 'New memory'} close={dismiss} busy={save.isPending}>
       <form
         className="stack memory-editor"
         onChange={() => (dirty.current = true)}
         onSubmit={(e) => {
           e.preventDefault()
-          if (saving.current) return
+          if (saving.current || missingProject || chooseDestination) return
           const fields = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>
           const body = {
             ...fields,
-            project_id: fields.project_id || null,
+            project_id: project || null,
             content,
             tags: fields.tags
               .split(',')
@@ -97,12 +116,34 @@ export function Editor({ ref, entry, scope, projects, close, saved }: EditorProp
           }
           saving.current = true
           save.mutate(
-            async () =>
-              saved(
-                entry
-                  ? await api<Entry>(memoryPath(entry.id), 'PATCH', body, entry.revision)
-                  : await create(body),
-              ),
+            async () => {
+              if (!entry || originalDeleted) {
+                const item = await create(body)
+                onSaved.current(item)
+                return
+              }
+              const path = memoryPath(entry.id)
+              let item: Entry
+              try {
+                item = await api<Entry>(path, 'PATCH', body, entry.revision)
+              } catch (error) {
+                if (!(error instanceof ApiError && error.status === 404)) throw error
+                if (project === unlisted) setUnlisted(null)
+                // PATCH can also fail because its destination disappeared. Bypass the
+                // inspector cache and confirm the original is gone before offering a copy.
+                try {
+                  await api<Entry>(path)
+                } catch (lookup) {
+                  if (!(lookup instanceof ApiError && lookup.status === 404)) throw lookup
+                  setOriginalDeleted(true)
+                  dirty.current = true
+                  return
+                }
+                void client.invalidateQueries({ queryKey: ['projects'] })
+                throw error
+              }
+              onSaved.current(item)
+            },
             {
               onSettled: () => {
                 saving.current = false
@@ -111,133 +152,171 @@ export function Editor({ ref, entry, scope, projects, close, saved }: EditorProp
           )
         }}
       >
-        <label>
-          Title
-          <input
-            data-focus
-            required
-            name="title"
-            maxLength={256}
-            placeholder="What should Anki remember?"
-            defaultValue={entry?.title}
-          />
-        </label>
-        <div className="columns">
+        <fieldset className="contents" disabled={save.isPending}>
           <label>
-            Kind
-            <select name="kind" defaultValue={entry?.kind ?? 'note'}>
-              <KindOptions />
-            </select>
-          </label>
-          <label>
-            Importance
-            <select name="importance" defaultValue={entry?.importance ?? 'normal'}>
-              <option value="normal">Normal</option>
-              <option value="high">High</option>
-              <option value="pinned">Pinned</option>
-            </select>
-          </label>
-          <label>
-            Project
-            <select name="project_id" value={project} onChange={(e) => setProject(e.target.value)}>
-              <ProjectOptions projects={projects} />
-              {project && !projects.some((p) => p.id === project) && (
-                <option value={project}>Current project ({project})</option>
-              )}
-            </select>
-          </label>
-        </div>
-        <label>
-          Summary
-          <input
-            name="summary"
-            placeholder="Optional one-line description"
-            maxLength={2048}
-            defaultValue={entry?.summary}
-          />
-        </label>
-        <div>
-          <div className="between mb-1">
-            {preview ? <span>Content</span> : <label htmlFor="content">Content</label>}
-            <button className="text-button" type="button" onClick={() => setPreview(!preview)}>
-              {preview ? <Pencil /> : <Eye />}
-              {preview ? 'Write' : 'Preview'}
-            </button>
-          </div>
-          {preview ? (
-            <div className="preview" aria-label="Content preview" role="region" tabIndex={0}>
-              <Body text={content || 'Nothing to preview.'} />
-            </div>
-          ) : (
-            <textarea
-              id="content"
-              rows={6}
+            Title
+            <input
+              data-focus
               required
-              value={content}
-              placeholder="Write in Markdown…"
-              onChange={(e) => setContent(e.target.value)}
+              name="title"
+              maxLength={256}
+              placeholder="What should Anki remember?"
+              defaultValue={entry?.title}
             />
+          </label>
+          <div className="columns">
+            <label>
+              Kind
+              <select name="kind" defaultValue={entry?.kind ?? 'note'}>
+                <KindOptions />
+              </select>
+            </label>
+            <label>
+              Importance
+              <select name="importance" defaultValue={entry?.importance ?? 'normal'}>
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+                <option value="pinned">Pinned</option>
+              </select>
+            </label>
+            <label>
+              Project
+              <select
+                name="project_id"
+                value={chooseDestination ? '?' : project}
+                aria-invalid={missingProject || chooseDestination}
+                aria-describedby={
+                  missingProject || originalDeleted ? 'draft-destination' : undefined
+                }
+                onChange={(e) => {
+                  setDestinationChosen(true)
+                  setProject(e.target.value)
+                }}
+              >
+                {chooseDestination && (
+                  <option value="?" disabled>
+                    Choose a destination
+                  </option>
+                )}
+                <ProjectOptions projects={projects} />
+                {unlisted && !listed && project === unlisted && (
+                  <option value={unlisted}>Current project ({unlisted})</option>
+                )}
+                {missingProject && (
+                  <option value={project} disabled>
+                    Project unavailable
+                  </option>
+                )}
+              </select>
+            </label>
+          </div>
+          {(missingProject || originalDeleted) && (
+            <p role="alert" className="error" id="draft-destination">
+              {originalDeleted
+                ? 'The original memory was deleted. Choose a destination and save this draft as a new memory.'
+                : 'The selected project no longer exists. Choose another project or Shared to save this draft.'}
+            </p>
           )}
-        </div>
-        <label>
-          Tags
-          <input
-            name="tags"
-            placeholder="Separate with commas"
-            defaultValue={entry?.tags.join(', ')}
-          />
-        </label>
-        <div className="between reference-heading">
-          <h3>Code references</h3>
-          <button
-            className="text-button"
-            type="button"
-            onClick={() => {
-              setRefs([...refs, { path: '' }])
-              dirty.current = true
-            }}
-          >
-            <Plus />
-            Add reference
-          </button>
-        </div>
-        {refs.map((r, i) => (
-          <div className="reference" role="group" aria-label={'Code reference ' + (i + 1)} key={i}>
-            {(['path', 'symbol', 'branch', 'commit', 'hash'] as const).map((field) => (
-              <label key={field}>
-                {titleCase(field)}
-                <input
-                  required={field === 'path'}
-                  value={r[field] ?? ''}
-                  onChange={(e) =>
-                    setRefs(refs.map((v, j) => (j === i ? { ...v, [field]: e.target.value } : v)))
-                  }
-                />
-              </label>
-            ))}
+          <label>
+            Summary
+            <input
+              name="summary"
+              placeholder="Optional one-line description"
+              maxLength={2048}
+              defaultValue={entry?.summary}
+            />
+          </label>
+          <div>
+            <div className="between mb-1">
+              {preview ? <span>Content</span> : <label htmlFor="content">Content</label>}
+              <button className="text-button" type="button" onClick={() => setPreview(!preview)}>
+                {preview ? <Pencil /> : <Eye />}
+                {preview ? 'Write' : 'Preview'}
+              </button>
+            </div>
+            {preview ? (
+              <div className="preview" aria-label="Content preview" role="region" tabIndex={0}>
+                <Body text={content || 'Nothing to preview.'} />
+              </div>
+            ) : (
+              <textarea
+                id="content"
+                rows={6}
+                required
+                value={content}
+                placeholder="Write in Markdown…"
+                onChange={(e) => setContent(e.target.value)}
+              />
+            )}
+          </div>
+          <label>
+            Tags
+            <input
+              name="tags"
+              placeholder="Separate with commas"
+              defaultValue={entry?.tags.join(', ')}
+            />
+          </label>
+          <div className="between reference-heading">
+            <h3>Code references</h3>
             <button
-              className="icon"
+              className="text-button"
               type="button"
-              title="Remove reference"
-              aria-label="Remove reference"
               onClick={() => {
+                setRefs([...refs, { path: '' }])
                 dirty.current = true
-                setRefs(refs.filter((_, j) => i !== j))
               }}
             >
-              <Trash2 />
+              <Plus />
+              Add reference
             </button>
           </div>
-        ))}
-        <Problem error={save.error} />
-        <footer>
-          <button type="button" onClick={dismiss}>
-            Cancel
-          </button>
-          <button className="primary" disabled={save.isPending || !content.trim()}>
-            {entry ? 'Save changes' : 'Create memory'}
-          </button>
-        </footer>
+          {refs.map((r, i) => (
+            <div
+              className="reference"
+              role="group"
+              aria-label={'Code reference ' + (i + 1)}
+              key={i}
+            >
+              {(['path', 'symbol', 'branch', 'commit', 'hash'] as const).map((field) => (
+                <label key={field}>
+                  {titleCase(field)}
+                  <input
+                    required={field === 'path'}
+                    value={r[field] ?? ''}
+                    onChange={(e) =>
+                      setRefs(refs.map((v, j) => (j === i ? { ...v, [field]: e.target.value } : v)))
+                    }
+                  />
+                </label>
+              ))}
+              <button
+                className="icon"
+                type="button"
+                title="Remove reference"
+                aria-label="Remove reference"
+                onClick={() => {
+                  dirty.current = true
+                  setRefs(refs.filter((_, j) => i !== j))
+                }}
+              >
+                <Trash2 />
+              </button>
+            </div>
+          ))}
+          <Problem error={save.error} />
+          <footer>
+            <button type="button" onClick={dismiss}>
+              Cancel
+            </button>
+            <button
+              className="primary"
+              disabled={save.isPending || missingProject || chooseDestination || !content.trim()}
+            >
+              {originalDeleted ? 'Save as new memory' : entry ? 'Save changes' : 'Create memory'}
+            </button>
+          </footer>
+        </fieldset>
       </form>
     </Dialog>
   )
@@ -289,7 +368,15 @@ export function RevisionChanges({ before, after }: { before: Entry; after: Entry
   )
 }
 
-function RevisionDialog({ entry, close }: { entry: Entry; close: () => void }) {
+function RevisionDialog({
+  entry,
+  projects,
+  close,
+}: {
+  entry: Entry
+  projects: Project[]
+  close: () => void
+}) {
   const [base] = useState(() => ({ id: entry.id, revision: entry.revision }))
   const [compare, setCompare] = useState<number>()
   const client = useQueryClient()
@@ -307,23 +394,48 @@ function RevisionDialog({ entry, close }: { entry: Entry; close: () => void }) {
         : undefined,
   })
   const restore = useAction()
+  const [target, setTarget] = useState<number>()
+  const missingProject =
+    restore.error instanceof ApiError &&
+    restore.error.status === 409 &&
+    restore.error.code === 'restore_project_missing'
   const stale =
     entry.id !== base.id ||
     entry.revision !== base.revision ||
     revisions.data?.pages[0]?.revisions.some((v) => v.revision > base.revision) ||
-    (restore.error instanceof ApiError && [409, 412].includes(restore.error.status))
+    (!missingProject &&
+      restore.error instanceof ApiError &&
+      [409, 412].includes(restore.error.status))
   useEffect(() => {
     if (stale) void client.invalidateQueries({ queryKey: ['memory', base.id] })
   }, [stale, client, base.id])
+  function restoreRevision(revision: number, keepCurrent = false) {
+    if (stale || restore.isPending) return
+    setTarget(revision)
+    restore.mutate(async () => {
+      await api(
+        path + '/restore',
+        'POST',
+        keepCurrent ? { revision, keep_current_project: true } : { revision },
+        base.revision,
+      )
+      close()
+    })
+  }
+  const currentScope = entry.project_id
+    ? 'project “' +
+      (projects.find((p) => p.id === entry.project_id)?.name ?? entry.project_id) +
+      '”'
+    : 'Shared'
   return (
-    <Dialog title="Revision history" close={close}>
+    <Dialog title="Revision history" close={close} busy={restore.isPending}>
       <div className="stack revision-history">
         {stale ? (
           <p className="error" role="alert">
             This memory changed. Close and reopen revision history to review the latest version.
           </p>
         ) : (
-          <Problem error={revisions.error || restore.error} />
+          <Problem error={revisions.error || (missingProject ? null : restore.error)} />
         )}
         {revisions.isLoading ? (
           <Loading />
@@ -359,17 +471,7 @@ function RevisionDialog({ entry, close }: { entry: Entry; close: () => void }) {
                   {base.revision !== v.revision && entry.status !== 'superseded' && (
                     <button
                       disabled={stale || restore.isPending}
-                      onClick={() =>
-                        restore.mutate(async () => {
-                          await api(
-                            path + '/restore',
-                            'POST',
-                            { revision: v.revision },
-                            base.revision,
-                          )
-                          close()
-                        })
-                      }
+                      onClick={() => restoreRevision(v.revision)}
                     >
                       Restore revision {v.revision}
                     </button>
@@ -384,6 +486,24 @@ function RevisionDialog({ entry, close }: { entry: Entry; close: () => void }) {
           </button>
         )}
       </div>
+      {missingProject && !stale && target !== undefined && (
+        <Dialog title="Restore in current scope?" close={() => restore.reset()}>
+          <div className="stack">
+            <p>
+              The original project no longer exists. Restore revision {target} and keep this memory
+              in its current scope, <strong>{currentScope}</strong>?
+            </p>
+            <footer>
+              <button data-focus onClick={() => restore.reset()}>
+                Cancel
+              </button>
+              <button className="primary" onClick={() => restoreRevision(target, true)}>
+                Restore in current scope
+              </button>
+            </footer>
+          </div>
+        </Dialog>
+      )}
     </Dialog>
   )
 }
@@ -726,7 +846,9 @@ export function Inspector({ id, scope, projects, select, edit, merge }: Inspecto
           <small>
             Updated {when(entry.updated_at)} by {entry.updated_by}
           </small>
-          {dialog === 'history' && <RevisionDialog entry={entry} close={close} />}
+          {dialog === 'history' && (
+            <RevisionDialog entry={entry} projects={projects} close={close} />
+          )}
           {dialog === 'link' && <LinkDialog scope={scope} entry={entry} close={close} />}
         </div>
       )}
