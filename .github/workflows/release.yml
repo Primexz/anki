@@ -243,3 +243,20 @@ jobs:
             anki-{client,full}-"$GITHUB_REF_NAME"-*.tar.gz \
             primexz-anki-{client,full}_"${GITHUB_REF_NAME#v}"_{amd64,arm64}.deb \
             dependencies.spdx.json build.json image.txt SHA256SUMS SHA256SUMS.sigstore.json
+
+  sync-homebrew:
+    needs: publish
+    if: github.repository == 'Primexz/anki' && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Request Homebrew tap sync
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is missing. The tap will sync on its schedule."
+          elif ! timeout --kill-after=5s 60s gh workflow run anki.yml --repo Primexz/homebrew-tap --ref master; then
+            echo "::warning::Could not dispatch the Homebrew sync. The tap will sync on its schedule."
+          fi

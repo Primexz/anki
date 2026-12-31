@@ -4,7 +4,7 @@ use std::{net::SocketAddr, path::PathBuf};
 #[derive(Subcommand)]
 pub enum Command {
     #[command(flatten)]
-    Shared(Box<anki_cli::Command>),
+    Shared(Box<anki_cli::Command<Project>>),
     /// Create local configuration, database and owner token.
     #[command(visible_alias = "bootstrap")]
     Init,
@@ -41,6 +41,29 @@ pub enum Command {
     Embeddings {
         #[arg(default_value = "status")]
         action: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Project {
+    #[command(flatten)]
+    Local(anki_cli::Project),
+    /// Rename a project by ID as the owner. Existing bindings keep working.
+    Rename { id: String, new_name: String },
+    /// Permanently delete a project and all its memories by ID as the owner.
+    Delete {
+        id: String,
+        /// Show counts and the confirmation token without deleting anything.
+        #[arg(long, conflicts_with_all = ["confirm_name", "preview_token"])]
+        preview: bool,
+        /// Supply the exact name from a reviewed preview instead of prompting.
+        #[arg(long, requires = "preview_token", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        confirm_name: Option<String>,
+        /// Supply the preview_token from the same preview.
+        #[arg(long, requires = "confirm_name", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        preview_token: Option<String>,
+        #[arg(from_global)]
+        json: bool,
     },
 }
 

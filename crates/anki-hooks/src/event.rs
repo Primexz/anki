@@ -1,4 +1,4 @@
-use crate::{Mode, query, state};
+use crate::{Mode, query, review, state};
 use anki_client_core::{
     Client, HooksConfig as Settings, MAX_TOKEN_BUDGET, capture, capture::Reminder,
 };
@@ -36,6 +36,8 @@ pub struct Event {
     source: Option<String>,
     #[serde(default)]
     prompt: Value,
+    #[serde(default)]
+    last_assistant_message: Value,
     #[serde(default)]
     stop_hook_active: bool,
 }
@@ -415,8 +417,12 @@ pub async fn handle(
             None => std::env::current_dir()?,
         };
         ensure!(cwd.is_absolute(), "invalid cwd");
+        let changed = event
+            .last_assistant_message
+            .as_str()
+            .is_some_and(review::reports_changes);
         let Some(reminder) =
-            capture::request_reminder(home, provider, &event.session_id, turn, &cwd)?
+            capture::request_reminder(home, provider, &event.session_id, turn, &cwd, changed)?
         else {
             return Ok(None);
         };
@@ -438,9 +444,14 @@ pub async fn handle(
         if !supported.capture || !reminder.is_current(home, &cwd)? {
             return Ok(None);
         }
-        let Reminder(id) = reminder;
+        let Reminder { id, reconsidering } = reminder;
+        let instruction = if reconsidering {
+            "Recheck the empty capture once. Look for durable decisions, user corrections or preferences, reusable procedures, fixes, constraints and lessons. Search for duplicates. Save only verified new information."
+        } else {
+            "Review decisions, preferences, corrections, procedures, fixes and constraints. Search for duplicates."
+        };
         let reason = format!(
-            "{STOP_PREFIX}if available, call anki_capture once with review_id={id} and memories ([] if none qualify). Otherwise finish. Do not retry."
+            "{STOP_PREFIX}{instruction} If available, call anki_capture once with review_id={id} and memories. If nothing qualifies, use [] with skip_reason. Then finish without retrying."
         );
         return Ok(Some(json!({"decision":"block","reason":reason})));
     }
@@ -487,9 +498,13 @@ pub async fn handle(
 
     let mut context = String::new();
     if let Some(id) = prepared {
-        capture::activate_prompt(home, id, cwd)?;
+        let recheck = event
+            .prompt
+            .as_str()
+            .is_some_and(review::prompt_needs_review);
+        capture::activate_prompt(home, id, cwd, recheck)?;
         context = format!(
-            "Before finishing, call anki_capture once if available with review_id={id} and memories ([] if no lasting facts)."
+            "Review decisions, preferences and corrections. Call anki_capture once if available with review_id={id} ([] needs skip_reason)."
         );
     }
     if let (Some(response), Some(query)) = (response, query) {

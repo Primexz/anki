@@ -57,6 +57,9 @@ pub(super) async fn execute(db: &mut Db, op: QueryKind, input: Value) -> Result<
             .await?;
             Ok(json!({"projects":projects}))
         }
+        QueryKind::ProjectDeletionPreview => Ok(json!(
+            projects::preview(db, decode::<ById>(input)?.id).await?
+        )),
         QueryKind::Get => memory::get(db, &decode::<ById>(input)?.id).await,
         QueryKind::Overview => graph::overview::page(db, input).await,
         QueryKind::Revisions => {

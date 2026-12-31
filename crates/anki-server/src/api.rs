@@ -27,31 +27,31 @@ use uuid::Uuid;
 pub const MAX_SEARCH_BUDGET: u64 = anki_domain::MAX_TOKEN_BUDGET as u64;
 pub const SEARCH_FIELDS: &str = "query project project_name all_projects limit budget tag kind file symbol branch explain semantic startup include_references";
 
-// Reject ambiguous scope and opt-in fields before Value collapses duplicate
-// keys. Search and recall accept only flat objects.
-fn search_body(bytes: &[u8]) -> Result<Value> {
+// Reject ambiguous scope, opt-in and confirmation fields before Value
+// collapses duplicate keys. These requests accept only flat objects.
+fn flat_body(bytes: &[u8], message: &str) -> Result<Value> {
     use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
-    struct Search;
-    impl<'de> Visitor<'de> for Search {
+    struct Object;
+    impl<'de> Visitor<'de> for Object {
         type Value = Value;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a search object")
+            f.write_str("a JSON object")
         }
 
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Value, M::Error> {
             let mut fields = serde_json::Map::new();
             while let Some((key, value)) = map.next_entry()? {
                 if fields.insert(key, value).is_some() {
-                    return Err(M::Error::custom("Repeated search field"));
+                    return Err(M::Error::custom("Repeated field"));
                 }
             }
             Ok(Value::Object(fields))
         }
     }
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let malformed = |_| Error::invalid("Invalid search request");
-    let input = de.deserialize_map(Search).map_err(malformed)?;
+    let malformed = |_| Error::invalid(message);
+    let input = de.deserialize_map(Object).map_err(malformed)?;
     de.end().map_err(malformed)?;
     Ok(input)
 }
@@ -68,6 +68,7 @@ enum Route {
     SignIn,
     Logout,
     Status,
+    Updates,
     Metrics,
     MaintenanceStatus,
     MaintenanceTest,
@@ -96,6 +97,7 @@ impl Route {
             SignIn => "login",
             Logout => "logout",
             Status => "status",
+            Updates => "updates",
             Metrics => "metrics",
             MaintenanceStatus => "maintenance.status",
             MaintenanceTest => "maintenance.test",
@@ -141,6 +143,9 @@ routes! {
     POST "/capture" Domain(Write(Mutation::Capture)), User;
     GET "/projects" Domain(Read(QueryKind::Projects)), User;
     POST "/projects" Domain(Write(Mutation::Project)), User;
+    PATCH "/projects/{id}" Domain(Write(Mutation::RenameProject)), Owner;
+    GET "/projects/{id}/deletion-preview" Domain(Read(QueryKind::ProjectDeletionPreview)), Owner;
+    DELETE "/projects/{id}" Domain(Write(Mutation::DeleteProject)), Owner;
     GET "/memories" Domain(Read(QueryKind::Memories)), User;
     POST "/memories" Domain(Write(Mutation::Create)), User;
     GET "/memories/{id}" Domain(Read(QueryKind::Get)), User;
@@ -168,6 +173,7 @@ routes! {
     POST "/admin/maintenance/run" MaintenanceRun, Owner;
     POST "/admin/maintenance/reorganize" MaintenanceReorganize, Owner;
     GET "/admin/overview" Overview, Owner;
+    GET "/admin/updates" Updates, Owner;
     PUT "/admin/settings" SettingsUpdate, Owner;
     GET "/admin/credentials" CredentialsList, Owner;
     POST "/admin/credentials" CredentialsCreate, Owner;
@@ -428,12 +434,13 @@ fn validate(endpoint: Endpoint, headers: &HeaderMap, input: &mut Value, path: &s
         EmbeddingsAction
         | EmbeddingsStatus
         | Status
+        | Updates
         | Logout
         | Domain(Operation::Reindex)
         | CredentialsRevoke
         | CredentialsList
         | Metrics
-        | Domain(Read(QueryKind::Projects))
+        | Domain(Read(QueryKind::Projects | QueryKind::ProjectDeletionPreview))
         | Export
         | Overview
         | MaintenanceStatus => Some(""),
@@ -591,7 +598,14 @@ async fn dispatch(app: App, endpoint: Endpoint, request: Request) -> Result<Resp
             input = if route == Domain(Write(Mutation::Capture)) {
                 anki_application::parse_capture_json(&bytes)?
             } else if matches!(route, Domain(Operation::Search | Operation::Recall)) {
-                search_body(&bytes)?
+                flat_body(&bytes, "Invalid search request")?
+            } else if matches!(
+                route,
+                Domain(Write(Mutation::RenameProject | Mutation::DeleteProject))
+            ) {
+                flat_body(&bytes, "Invalid project request")?
+            } else if route == Domain(Write(Mutation::Restore)) {
+                flat_body(&bytes, "Invalid restore request")?
             } else {
                 serde_json::from_slice(&bytes).map_err(|_| Error::invalid("Invalid JSON"))?
             };
@@ -633,6 +647,14 @@ async fn dispatch(app: App, endpoint: Endpoint, request: Request) -> Result<Resp
             json!({"version":env!("CARGO_PKG_VERSION"),"api_version":"1.0","status":"ok","actor":actor.0,"capture":true,"maintenance":false,"background_maintenance":true})
         }
         Metrics => return render_metrics(&app).await,
+        Updates => {
+            let latest = if app.config.server.check_for_updates {
+                app.updates.latest_tag().await
+            } else {
+                None
+            };
+            json!({"installed_version":env!("CARGO_PKG_VERSION"),"latest_tag":latest})
+        }
         Overview => settings::overview(&app).await?,
         SettingsUpdate => settings::update(&app, input).await?,
         CredentialsList | CredentialsCreate | CredentialsRevoke => {

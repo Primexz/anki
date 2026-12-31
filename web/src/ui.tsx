@@ -30,11 +30,13 @@ export function Dialog({
   children,
   close,
   wide = false,
+  busy = false,
 }: {
   title: string
   children: ReactNode
   close: () => void
   wide?: boolean
+  busy?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   // Close while still mounted so the browser can restore focus to the opener.
@@ -51,16 +53,23 @@ export function Dialog({
       ref={ref}
       onCancel={(e) => {
         e.preventDefault()
-        close()
+        e.stopPropagation()
+        if (!busy) close()
       }}
       onClick={(e) => {
-        if (e.target === ref.current) close()
+        if (!busy && e.target === ref.current) close()
       }}
     >
       <div>
         <header className="between">
           <h2>{title}</h2>
-          <button className="icon" type="button" aria-label="Close dialog" onClick={close}>
+          <button
+            className="icon"
+            type="button"
+            aria-label="Close dialog"
+            disabled={busy}
+            onClick={close}
+          >
             <X />
           </button>
         </header>

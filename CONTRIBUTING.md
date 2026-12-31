@@ -19,6 +19,8 @@ Run `just site` to preview the [Astro homepage](http://127.0.0.1:4321/anki/). Ch
 
 Run `just bump 1.1.1` with the desired version and Python 3.11+. It updates the Rust workspace, web package, lockfiles and Docker examples. OpenAPI inherits the workspace version. Review the diff before committing and tagging. The command creates no commits or tags.
 
+After publication, `Primexz/anki` dispatches `anki.yml` on `master` in `Primexz/homebrew-tap` and returns without waiting for the sync. Set the `HOMEBREW_TAP_TOKEN` Actions secret in `Primexz/anki` to a fine-grained personal access token restricted to `Primexz/homebrew-tap` with **Actions** read and write access. If the token is missing or dispatch fails, the release stays green with a warning. The tap also syncs twice daily.
+
 ## Run tests
 
 Use Git and Python 3.10+. Run these checks from the repository root.

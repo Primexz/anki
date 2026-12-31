@@ -6,6 +6,7 @@ mod error;
 mod maintenance;
 mod settings;
 mod transfer;
+mod updates;
 mod web;
 
 use anki_application::Service;
@@ -31,10 +32,20 @@ struct Config {
     maintenance: maintenance::Schedule,
     search: settings::Search,
 }
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default)]
 struct Server {
     allowed_hosts: Vec<String>,
+    check_for_updates: bool,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            allowed_hosts: Vec::new(),
+            check_for_updates: true,
+        }
+    }
 }
 
 impl Config {
@@ -170,6 +181,7 @@ struct ServerState {
     home: PathBuf,
     auth: auth::Auth,
     config: Config,
+    updates: updates::ReleaseCache,
     maintenance: maintenance::Worker,
     settings: tokio::sync::watch::Sender<settings::Settings>,
     slots: Semaphore,
@@ -207,6 +219,7 @@ async fn open(home: &Path, bind: SocketAddr) -> Result<App> {
         home: home.into(),
         service,
         auth,
+        updates: updates::ReleaseCache::default(),
         maintenance: maintenance::Worker::new(&config.maintenance),
         config,
         settings,

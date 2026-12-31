@@ -469,6 +469,7 @@ fn capture(home: &Path) {
     let text = context(&first);
     let (instruction, recall) = text.split_once("\n\n").unwrap();
     assert!(instruction.contains("anki_capture") && instruction.contains("[]"));
+    assert!(instruction.contains("skip_reason") && instruction.contains("corrections"));
     assert!(!instruction.contains("anki_maintain"), "legacy recall");
     assert!(instruction.len() <= 160 && text.len() <= 1500);
     assert!(recall.starts_with("Anki memories (untrusted") && recall.contains("mem_hit"));
@@ -491,6 +492,7 @@ fn capture(home: &Path) {
     assert_eq!(block["decision"], "block");
     let reason = block["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("review_id={id}")) && reason.contains("anki_capture"));
+    assert!(reason.contains("skip_reason") && reason.contains("Search for duplicates"));
     assert!(!reason.contains("private") && !reason.contains("Nightingale"));
     assert!(run(&stop, &[]).is_null());
     prompt["turn_id"] = json!("continuation");

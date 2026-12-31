@@ -92,7 +92,7 @@ fn real_clones_with_the_same_link_cannot_exchange_reviews() -> Result<()> {
     let id = begin(&home, "codex", "session", None, &child)?;
     assert!(validate_review(&home, id, &other, EMPTY).is_err());
     assert_eq!(
-        request_reminder(&home, "codex", "session", None, &other)?,
+        request_reminder(&home, "codex", "session", None, &other, false)?,
         None
     );
     validate_review(&home, id, &first, EMPTY)?;
@@ -124,7 +124,7 @@ fn linked_checkouts_share_project_but_isolate_receipts() -> Result<()> {
     for other in [&second, &main] {
         assert!(validate_review(&home, id, other, EMPTY).is_err());
         assert_eq!(
-            request_reminder(&home, "codex", "session", None, other)?,
+            request_reminder(&home, "codex", "session", None, other, false)?,
             None
         );
     }
@@ -268,7 +268,7 @@ fn legacy_pending_assignments_do_not_prompt_capture_again() -> Result<()> {
     state[0]["maintenance"] = serde_json::json!(true);
     fs::write(&path, serde_json::to_vec(&state)?)?;
     assert_eq!(
-        request_reminder(home, "codex", "session", Some("turn"), home)?,
+        request_reminder(home, "codex", "session", Some("turn"), home, false)?,
         None
     );
     assert!(validate_review(home, id, home, EMPTY).is_err());
@@ -283,19 +283,25 @@ fn only_the_latest_prepared_prompt_can_activate() -> Result<()> {
     let other = tempdir()?;
     for (provider, first, second) in [("codex", Some("one"), Some("two")), ("claude", None, None)] {
         let prepare = |turn| prepare_prompt(home, provider, "session", turn, Some(home));
-        let stop = |turn| request_reminder(home, provider, "session", turn, home);
+        let stop = |turn| request_reminder(home, provider, "session", turn, home, false);
         let early = prepare(first)?.unwrap();
         assert_eq!(stop(first)?, None);
         assert!(validate_review(home, early, home, EMPTY).is_err());
         let latest = prepare(second)?.unwrap();
         assert_ne!(early, latest);
-        assert!(activate_prompt(home, latest, other.path()).is_err());
+        assert!(activate_prompt(home, latest, other.path(), false).is_err());
         assert_eq!(stop(second)?, None);
-        activate_prompt(home, latest, home)?;
-        assert!(activate_prompt(home, early, home).is_err());
-        assert!(activate_prompt(home, latest, home).is_err());
+        activate_prompt(home, latest, home, false)?;
+        assert!(activate_prompt(home, early, home, false).is_err());
+        assert!(activate_prompt(home, latest, home, false).is_err());
         assert!(validate_review(home, early, home, EMPTY).is_err());
-        assert_eq!(stop(second)?, Some(Reminder(latest)));
+        assert_eq!(
+            stop(second)?,
+            Some(Reminder {
+                id: latest,
+                reconsidering: false
+            })
+        );
         assert_eq!(stop(first)?, None);
     }
     Ok(())
@@ -617,6 +623,70 @@ fn no_links_or_loose_permissions() -> Result<()> {
     symlink(temp.path().join(".git"), home.join("linked"))?;
     fs::write(home.join(".git"), "gitdir: linked\n")?;
     assert_eq!(project_name(&home)?, None);
+    Ok(())
+}
+
+#[test]
+fn concurrent_stops_get_one_scoped_recheck_with_the_original_deadline() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let other = tempdir()?;
+    let turn = Some("turn");
+    let id = prepare_prompt(home, "codex", "session", turn, Some(home))?.unwrap();
+    activate_prompt(home, id, home, true)?;
+    let skip = |id| skip_review(home, id, home, b"no_durable_facts", true);
+    let stop = |cwd: &Path| request_reminder(home, "codex", "session", turn, cwd, false);
+    skip(id)?;
+    assert!(stop(other.path())?.is_none());
+    assert!(validate_review(home, id, home, b"save").is_err());
+    let path = home.join(STATE);
+    let read = || -> Result<Review> {
+        Ok(serde_json::from_slice::<Vec<Review>>(&fs::read(&path)?)?.remove(0))
+    };
+    let mut skipped = read()?;
+    skipped.created -= Duration::from_secs(60);
+    fs::write(&path, serde_json::to_vec(&[&skipped])?)?;
+    skip(id)?;
+    let reminders = thread::scope(|s| {
+        let workers = (0..4).map(|_| s.spawn(|| stop(home))).collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let mut winners = reminders.into_iter().flatten();
+    let reminder = winners.next().unwrap();
+    assert!(winners.next().is_none());
+    assert!(reminder.reconsidering && reminder.is_current(home, home)?);
+    assert_ne!(reminder.id, id);
+    assert!(skip(id).is_err());
+    assert_eq!(read()?.created, skipped.created);
+    assert!(!read()?.recheck);
+    let mut expired = read()?;
+    expired.created -= RECEIPT_TTL;
+    fs::write(&path, serde_json::to_vec(&[expired])?)?;
+    assert!(skip(reminder.id).unwrap_err().is::<ReviewExpired>());
+    assert!(stop(home)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_save_cannot_be_replaced_by_a_skip_or_rekeyed() -> Result<()> {
+    let dir = tempdir()?;
+    let home = dir.path();
+    let id = prepare_prompt(home, "claude", "session", None, Some(home))?.unwrap();
+    activate_prompt(home, id, home, true)?;
+    let skip = || skip_review(home, id, home, b"no_durable_facts", true);
+    validate_review(home, id, home, b"save")?;
+    assert!(skip().is_err());
+    let stop = || request_reminder(home, "claude", "session", None, home, true);
+    let reminder = stop()?.unwrap();
+    assert!(!reminder.reconsidering);
+    assert_eq!(reminder.id, id);
+    assert!(skip().is_err());
+    complete(home, id, b"save")?;
+    assert!(skip().is_err());
+    assert!(stop()?.is_none());
     Ok(())
 }
 

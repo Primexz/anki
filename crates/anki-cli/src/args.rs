@@ -17,10 +17,10 @@ pub struct Cli<C: Subcommand> {
 }
 
 #[derive(Subcommand)]
-pub enum Command {
-    /// Manage project scope in .anki.toml.
+pub enum Command<P: Subcommand = Project> {
+    /// Manage projects and local .anki.toml bindings.
     #[command(subcommand)]
-    Project(Project),
+    Project(P),
     /// Record a memory. Pass content as text, '-' or stdin.
     Remember {
         #[command(flatten)]

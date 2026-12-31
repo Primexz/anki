@@ -1340,3 +1340,114 @@ mod background;
 mod capture;
 mod maintenance;
 mod overview;
+mod projects;
+
+#[tokio::test]
+async fn update_checks_are_owner_only_and_can_be_disabled() {
+    let mut f = Fixture::new().await;
+    assert!(f.app.config.server.check_for_updates);
+    let existing: Config = toml::from_str("[server]\nallowed_hosts = []").unwrap();
+    assert!(existing.server.check_for_updates);
+    fs::write(
+        f.home.path().join("config.toml"),
+        "[server]\ncheck_for_updates = false\n",
+    )
+    .unwrap();
+    f.restart().await;
+    let path = "/admin/updates";
+    let agent = f
+        .owner("POST", "/admin/credentials", json!({"name":"tester"}))
+        .await;
+    f.send("GET", path, "", Value::Null, &[], 401).await;
+    f.send(
+        "GET",
+        path,
+        agent["token"].as_str().unwrap(),
+        Value::Null,
+        &[],
+        403,
+    )
+    .await;
+    f.send(
+        "GET",
+        "/admin/updates?url=other",
+        &f.owner,
+        Value::Null,
+        &[],
+        400,
+    )
+    .await;
+    assert_eq!(
+        f.owner("GET", path, Value::Null).await,
+        json!({"installed_version":env!("CARGO_PKG_VERSION"),"latest_tag":null})
+    );
+    let doc = f.owner("GET", "/openapi.json", Value::Null).await;
+    let op = &doc["paths"]["/api/1.0/admin/updates"]["get"];
+    assert_eq!(op["summary"], "updates (owner only)");
+    assert_eq!(op["parameters"], json!([]));
+    let schema = &op["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(
+        schema["required"],
+        json!(["installed_version", "latest_tag"])
+    );
+    assert_eq!(
+        schema["properties"]["latest_tag"]["type"],
+        json!(["string", "null"])
+    );
+}
+
+#[tokio::test]
+async fn cancelled_and_excess_update_checks_share_one_bounded_lookup() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let mut f = Fixture::new().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let (count, ready, resume) = (calls.clone(), started.clone(), finish.clone());
+    let stub = axum::Router::new().route(
+        "/",
+        axum::routing::get(move |headers: HeaderMap| async move {
+            assert!(!headers.contains_key(header::AUTHORIZATION));
+            assert!(!headers.contains_key(header::COOKIE));
+            assert_eq!(headers[header::USER_AGENT], "Primexz-anki");
+            if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                ready.notify_one();
+                resume.notified().await;
+            }
+            axum::Json(json!({"tag_name":"v9.8.7","draft":false,"prerelease":false}))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Arc::get_mut(&mut f.app).unwrap().updates.mock_url =
+        Some(format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+
+    let path = "/admin/updates";
+    tokio::select! {
+        _ = started.notified() => {}
+        _ = f.owner("GET",path,Value::Null) => panic!("lookup ended before the mock responded"),
+    }
+    // Park 16 callers on the abandoned page's lookup. The next check must
+    // finish in its first poll, without waiting for the mock or retrying.
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        let mut check = Box::pin(f.app.updates.latest_tag());
+        assert!(futures_util::poll!(check.as_mut()).is_pending());
+        waiting.push(check);
+    }
+    let mut extra = std::pin::pin!(f.app.updates.latest_tag());
+    assert_eq!(
+        futures_util::poll!(extra.as_mut()),
+        std::task::Poll::Ready(None)
+    );
+    drop(waiting);
+    finish.notify_one();
+    assert_eq!(
+        f.owner("GET", path, Value::Null).await,
+        json!({"installed_version":env!("CARGO_PKG_VERSION"),"latest_tag":"v9.8.7"})
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    server.abort();
+}

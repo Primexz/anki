@@ -1,6 +1,6 @@
 use crate::{
     Anki,
-    input::{Automatic, Capture, CaptureImportance, CaptureKind},
+    input::{Automatic, Capture, CaptureImportance, CaptureKind, SkipReason},
 };
 use anki_client_core::{ApiError, AutomationMode, capture};
 use anyhow::{Context, Result, ensure};
@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
+
+pub(super) const INVALID_SKIP: &str = "Include skip_reason exactly when memories is empty. Choose no_durable_facts, already_known, insufficient_evidence or sensitive_content.";
 
 // IDs are opaque. An underscore can mask a credential prefix from
 // word-boundary checks, so check the suffixes too.
@@ -129,6 +131,10 @@ impl Anki {
 
     pub(super) async fn capture(&self, mut args: Capture) -> Result<Value> {
         ensure!(self.capture_allowed(), "Automatic capture is disabled");
+        ensure!(
+            args.memories.is_empty() == args.skip_reason.is_some(),
+            INVALID_SKIP
+        );
         ensure!(args.memories.len() <= 4, "Too many memories");
         let focus = args.focus_ids.as_deref().unwrap_or_default();
         ensure!(
@@ -140,6 +146,22 @@ impl Anki {
             ids.retain(|id| seen.insert(id.clone()));
             ids
         });
+        // A hints-only request can reach the server. Keep it on the ordinary
+        // idempotent path, with the skip reason confined to this client.
+        if let Some(reason) = &args.skip_reason
+            && args.focus_ids.is_none()
+        {
+            if let Some(id) = args.review_id {
+                capture::skip_review(
+                    &self.home,
+                    id,
+                    &self.cwd,
+                    &serde_json::to_vec(reason)?,
+                    matches!(reason, SkipReason::NoDurableFacts),
+                )?;
+            }
+            return Ok(serde_json::to_value(Receipt::default())?);
+        }
         for memory in &mut args.memories {
             memory.title = memory.title.trim().to_owned();
             memory.content = memory.content.trim().to_owned();
