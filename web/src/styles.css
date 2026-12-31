@@ -441,6 +441,7 @@ dialog .rows > p {
   margin-left: auto;
   color: var(--muted);
   font: inherit;
+  font-family: system-ui, sans-serif;
   font-size: 12px;
 }
 .group-label {
