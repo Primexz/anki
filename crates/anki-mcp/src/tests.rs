@@ -577,7 +577,15 @@ async fn rpc(enabled: bool) {
             assert_eq!(item["properties"]["title"]["maxLength"], 120);
             assert_eq!(item["properties"]["content"]["maxLength"], 800);
             assert_eq!(item["properties"]["tags"]["maxItems"], 8);
-            assert_eq!(item["properties"]["references"]["maxItems"], 4);
+            let references = &item["properties"]["references"];
+            assert_eq!(references["maxItems"], 4);
+            assert!(
+                references["description"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("preference")
+            );
         }
         if matches!(t["name"].as_str(), Some("anki_remember" | "anki_manage")) {
             let schema = &t["inputSchema"]["properties"]["idempotency_key"];
@@ -613,6 +621,20 @@ async fn rpc(enabled: bool) {
                 .contains("Invalid automatic memory arguments")
         );
     }
+    send!(
+        json!({"jsonrpc":"2.0","id":316,"method":"tools/call","params":{
+            "name":"anki_capture","arguments":{"memories":[{
+                "kind":"preference","title":"Style","content":"Use sentence case.",
+                "references":[{"path":"private/guide.md"}]
+            }]}
+        }})
+    );
+    let reply = receive!();
+    assert_eq!(reply["result"]["isError"], true);
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("memories[0].references"), "{text}");
+    assert!(!reply.to_string().contains("private/guide.md"));
+    assert!(requests.try_recv().is_err());
     send!(
         json!({"jsonrpc":"2.0","id":317,"method":"tools/call","params":{"name":"anki_maintain","arguments":{}}})
     );

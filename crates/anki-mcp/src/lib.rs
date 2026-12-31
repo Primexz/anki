@@ -249,8 +249,8 @@ impl Anki {
         let result = self.capture(args.0).await.map_err(|err| {
             if let Some(expired) = err.downcast_ref::<anki_client_core::capture::ReviewExpired>() {
                 anyhow::anyhow!("{expired}")
-            } else if err.downcast_ref::<&str>() == Some(&capture::INVALID_SKIP) {
-                anyhow::anyhow!(capture::INVALID_SKIP)
+            } else if let Some(invalid) = err.downcast_ref::<capture::InvalidCapture>() {
+                anyhow::anyhow!("{invalid}")
             } else {
                 anyhow::anyhow!("Capture unavailable or invalid. Continue the task.")
             }

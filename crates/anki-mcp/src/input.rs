@@ -121,7 +121,8 @@ pub struct CaptureMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>", length(max = 8))]
     pub tags: Option<Vec<String>>,
-    /// Verified repo-relative paths and optional symbols for project facts. Never guess.
+    /// Up to 4 verified repo-relative paths with optional symbols for project memories. Never guess.
+    /// Omit references for a shared preference. Use decision for a project-specific rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<Reference>", length(max = 4))]
     pub references: Option<Vec<anki_domain::Reference>>,

@@ -79,6 +79,16 @@ fn reminder(server: &Anki, turn: &str) -> Option<Uuid> {
     capture::request_review(&server.home, "codex", "session", Some(turn)).unwrap()
 }
 
+const UNAVAILABLE: &str = "Capture unavailable or invalid. Continue the task.";
+
+async fn capture_error(server: &Anki, args: Capture) -> String {
+    let reply = server.anki_capture(Parameters(Automatic(args))).await;
+    assert_eq!(reply.is_error, Some(true));
+    let reply = serde_json::to_value(reply).unwrap();
+    assert!(!reply.to_string().contains("fixture_value"));
+    reply["content"][0]["text"].as_str().unwrap().to_owned()
+}
+
 #[test]
 fn rejects_malformed_inputs_and_scope_overrides() {
     for invalid in [
@@ -119,27 +129,31 @@ async fn validation_and_empty_reviews_are_local_and_scoped() {
             assert!(server.capture(batch(memories, invalid)).await.is_err());
         }
     }
-    for (field, text) in [
-        ("title", " ".into()),
-        ("content", " ".into()),
-        ("title", "a".repeat(121)),
-        ("title", "字".repeat(86)),
-        ("content", "a".repeat(801)),
-        ("title", "token=fixture_value".into()),
-        ("content", "User: hello\nAssistant: hi".into()),
-        ("content", "tool output: text".into()),
+    for (field, text, guidance) in [
+        ("title", " ".into(), "120"),
+        ("content", " ".into(), "800"),
+        ("title", "a".repeat(121), "120"),
+        ("title", "字".repeat(86), "256"),
+        ("content", "a".repeat(801), "800"),
+        ("title", "token=fixture_value".into(), "non-sensitive"),
+        (
+            "content",
+            "User: fixture_value\nAssistant: hi".into(),
+            "non-sensitive",
+        ),
+        ("content", "tool output: fixture_value".into(), "concise"),
     ] {
         let mut bad = fact("preference");
         bad[field] = Value::String(text);
-        assert!(
-            server
-                .capture(batch(json!([fact("preference"), bad]), id))
-                .await
-                .is_err()
-        );
+        let error = capture_error(&server, batch(json!([fact("preference"), bad]), id)).await;
+        assert!(error.contains(&format!("memories[1].{field}")), "{error}");
+        assert!(error.contains(guidance), "{error}");
     }
     let unscoped = json!([fact("fix"), fact("preference")]);
-    assert!(server.capture(batch(unscoped, id)).await.is_err());
+    assert_eq!(
+        capture_error(&server, batch(unscoped, id)).await,
+        UNAVAILABLE
+    );
     assert_eq!(reminder(&server, "current"), Some(id));
     let next = begin(&server, "next");
     let empty = json!({"saved":0,"duplicates":0,"ids":[],"project_id":null});
@@ -374,6 +388,10 @@ async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
         "id":B,"revision":1,"title":"Style".repeat(14),"snippet":"Other buttons"
     }]});
     let (_dir, server, mut rx) = fixture(vec![
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error":{"code":"invalid_request","message":"Bad reference: /private/fixture_value"}}),
+        ),
         supports_hints(),
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -440,6 +458,11 @@ async fn supplied_reference_is_frozen_for_retries_and_checked_on_search() {
     }
     let mut memories = json!([fact("fact"), fact("preference")]);
     memories[0]["references"] = json!([{"path":"style.txt"}]);
+    let rejected = batch(memories.clone(), begin(&server, "rejected"));
+    assert_eq!(capture_error(&server, rejected).await, UNAVAILABLE);
+    let body = rx.try_recv().unwrap().3;
+    assert!(body["memories"][0]["references"][0]["hash"].is_string());
+
     let id = begin(&server, "verified");
     let mut args = batch(memories.clone(), id);
     args.focus_ids = Some(vec![A.into()]);
@@ -560,7 +583,7 @@ async fn retry_stops_when_the_project_link_changes() {
 async fn invalid_receipt_ids_leave_reviews_pending() {
     let bad = [
         json!({"saved":1,"duplicates":1,"ids":[""],"project_id":"p"}),
-        json!({"saved":1,"duplicates":1,"ids":["bad/path"],"project_id":"p"}),
+        json!({"saved":1,"duplicates":1,"ids":["private/fixture_value"],"project_id":"p"}),
         json!({"saved":2,"duplicates":0,"ids":["a","a"],"project_id":"p"}),
         json!({"saved":1,"duplicates":1,"ids":["a"],"project_id":"wrong"}),
         json!({"saved":1,"duplicates":1,"ids":["a"],"project_id":"bad/path"}),
@@ -575,12 +598,8 @@ async fn invalid_receipt_ids_leave_reviews_pending() {
             git_repo(&server.cwd);
         }
         let id = begin(&server, turn);
-        assert!(
-            server
-                .capture(batch(json!([fact("decision"), fact("preference")]), id))
-                .await
-                .is_err()
-        );
+        let args = batch(json!([fact("decision"), fact("preference")]), id);
+        assert_eq!(capture_error(&server, args).await, UNAVAILABLE);
         assert_eq!(reminder(&server, turn), Some(id));
         assert!(rx.try_recv().is_ok());
     }
@@ -699,6 +718,9 @@ async fn all_kinds_metadata_and_focus_use_capture_only() {
         memories[0]["references"] = json!([{"path":"src/lib.rs","symbol":"run"}]);
         memories[0]["importance"] = json!("high");
         memories[1]["importance"] = json!("normal");
+        if kinds[3] == "preference" {
+            memories[3]["references"] = json!([]);
+        }
         let turn = n.to_string();
         let id = begin(&server, &turn);
         let mut args = batch(memories.clone(), id);
@@ -721,47 +743,112 @@ async fn all_kinds_metadata_and_focus_use_capture_only() {
 }
 
 #[tokio::test]
+async fn preference_references_leave_the_review_open_for_correction() {
+    let saved = json!({"saved":2,"duplicates":0,"ids":[A,B],"project_id":"linked"});
+    let (_dir, server, mut rx) = fixture(vec![(StatusCode::OK, saved)]).await;
+    fs::write(server.cwd.join(".anki.toml"), "[project]\nid='linked'").unwrap();
+    let id = begin(&server, "correct");
+    let mut memories = json!([fact("decision"), fact("preference")]);
+    memories[0]["references"] = json!([{"path":"style.md"}]);
+    memories[1]["references"] = json!([{"path":"private/fixture_value.md"}]);
+    let error = capture_error(&server, batch(memories.clone(), id))
+        .await
+        .to_lowercase();
+    for hint in [
+        "memories[1].references",
+        "preference",
+        "decision",
+        "project",
+    ] {
+        assert!(error.contains(hint), "{error}");
+    }
+    assert!(
+        error.contains("remove") || error.contains("omit"),
+        "{error}"
+    );
+    assert!(rx.try_recv().is_err());
+    let pending = capture::request_reminder(
+        &server.home,
+        "codex",
+        "session",
+        Some("correct"),
+        &server.cwd,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.id, id);
+
+    memories[1] = fact("preference");
+    let reply = server
+        .anki_capture(Parameters(Automatic(batch(memories.clone(), id))))
+        .await;
+    assert_ne!(reply.is_error, Some(true));
+    let (_, uri, headers, body) = rx.try_recv().unwrap();
+    assert_eq!(uri.path(), "/api/1.0/capture");
+    assert_eq!(headers["idempotency-key"], id.to_string());
+    assert_eq!(body["memories"], memories);
+    assert!(!pending.is_current(&server.home, &server.cwd).unwrap());
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn invalid_sensitive_metadata_and_focus_never_leave_the_process() {
     let (_dir, server, mut rx) = fixture_mode(vec![], "").await;
     git_repo(&server.cwd);
     let id = begin(&server, "metadata");
-    for (kind, key, value) in [
-        ("preference", "references", json!([{"path":"src/lib.rs"}])),
-        ("fact", "tags", json!(vec!["tag"; 9])),
-        ("fact", "references", json!(vec![json!({"path":"path"}); 5])),
-        ("fact", "references", json!([{"path":"../path"}])),
+    for (field, value, hint) in [
+        ("tags", json!(vec!["fixture_value"; 9]), "8"),
         (
-            "fact",
+            "references",
+            json!(vec![json!({"path":"fixture_value"}); 5]),
+            " 4 ",
+        ),
+        (
+            "references",
+            json!([{"path":"../fixture_value"}]),
+            "relative",
+        ),
+        (
             "references",
             json!([{"path":"a","branch":"token=fixture_value"}]),
+            "non-sensitive",
         ),
-        ("fact", "tags", json!(["password=fixture_value"])),
+        ("tags", json!(["password=fixture_value"]), "non-sensitive"),
     ] {
-        let mut item = fact(kind);
-        item[key] = value;
-        let reply = server
-            .anki_capture(Parameters(Automatic(batch(json!([item]), id))))
-            .await;
-        assert_eq!(reply.is_error, Some(true));
-        assert!(
-            !serde_json::to_string(&reply)
-                .unwrap()
-                .contains("fixture_value")
-        );
+        let mut item = fact("fact");
+        item[field] = value;
+        let error = capture_error(&server, batch(json!([item]), id)).await;
+        assert!(error.contains(&format!("memories[0].{field}")), "{error}");
+        assert!(error.contains(hint), "{error}");
     }
+    for (ids, hint) in [
+        (vec!["ghp_fixture_value_0123456789"], "focus_ids[0]"),
+        (vec![A, "mem_ghp_fixture_value_0123456789"], "focus_ids[1]"),
+        (vec![A; 9], " 8 "),
+    ] {
+        let mut args = batch(json!([]), id);
+        args.focus_ids = Some(ids.into_iter().map(String::from).collect());
+        let error = capture_error(&server, args).await;
+        assert!(
+            error.contains("focus_ids") && error.contains(hint),
+            "{error}"
+        );
+        assert!(!error.contains(A));
+    }
+    let error = capture_error(&server, batch(json!(vec![fact("fact"); 5]), id)).await;
+    assert!(error.contains("memories") && error.contains('4'), "{error}");
     for args in [
-        json!({"memories":[],"skip_reason":"already_known","focus_ids":["ghp_0123456789abcdef"]}),
-        json!({"memories":[],"skip_reason":"already_known","focus_ids":["mem_ghp_0123456789abcdef"]}),
-        json!({"memories":[],"skip_reason":"already_known","focus_ids":vec![A;9]}),
-        json!({"memories":vec![fact("fact");5]}),
+        json!({"memories":[]}),
+        json!({"memories":[fact("fact")],"skip_reason":"already_known"}),
     ] {
+        let error = capture_error(&server, serde_json::from_value(args).unwrap()).await;
         assert!(
-            server
-                .capture(serde_json::from_value(args).unwrap())
-                .await
-                .is_err()
+            error.contains("skip_reason") && error.contains("no_durable_facts"),
+            "{error}"
         );
     }
+    assert_eq!(reminder(&server, "metadata"), Some(id));
     assert!(rx.try_recv().is_err());
 }
 

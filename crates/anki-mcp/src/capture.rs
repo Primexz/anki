@@ -6,11 +6,70 @@ use anki_client_core::{ApiError, AutomationMode, capture};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{fmt, time::Duration};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-pub(super) const INVALID_SKIP: &str = "Include skip_reason exactly when memories is empty. Choose no_durable_facts, already_known, insufficient_evidence or sensitive_content.";
+// Only local input failures may carry guidance across the MCP error boundary.
+// Keep all input, checkout data and underlying errors out of these variants.
+#[derive(Debug)]
+pub(super) enum InvalidCapture {
+    SkipReason,
+    BatchSize,
+    FocusCount,
+    FocusId(usize),
+    Title(usize),
+    Content(usize),
+    PreferenceReferences(usize),
+    Tags(usize),
+    References(usize),
+}
+
+impl std::error::Error for InvalidCapture {}
+
+impl fmt::Display for InvalidCapture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SkipReason => f.write_str(
+                "Include skip_reason exactly when memories is empty. Choose no_durable_facts, \
+                 already_known, insufficient_evidence or sensitive_content.",
+            ),
+            Self::BatchSize => f.write_str("Include at most 4 memories per capture."),
+            Self::FocusCount => f.write_str("Include at most 8 matching memory IDs in focus_ids."),
+            Self::FocusId(i) => write!(
+                f,
+                "Use a memory ID from search for focus_ids[{i}] or omit it. \
+                    IDs must be 1–128 ASCII letters, digits, hyphens or underscores."
+            ),
+            Self::Title(i) => write!(
+                f,
+                "Keep memories[{i}].title concise and non-sensitive. \
+                    Use 1–120 characters and at most 256 bytes on one line."
+            ),
+            Self::Content(i) => write!(
+                f,
+                "Keep memories[{i}].content concise and non-sensitive. Use 1–800 characters \
+                    in your own words, at most 8 lines. Omit transcripts, code dumps and tool output."
+            ),
+            Self::PreferenceReferences(i) => write!(
+                f,
+                "A shared preference cannot include memories[{i}].references. \
+                    Remove references or use decision for a project-specific rule."
+            ),
+            Self::Tags(i) => write!(
+                f,
+                "Use at most 8 nonempty, non-sensitive tags in memories[{i}].tags, \
+                    each at most 64 bytes after normalization."
+            ),
+            Self::References(i) => write!(
+                f,
+                "Use at most 4 non-sensitive references in memories[{i}].references. \
+                    Use verified repo-relative paths without traversal (up to 1024 bytes) \
+                    and nonempty optional fields up to 256 bytes each."
+            ),
+        }
+    }
+}
 
 // IDs are opaque. An underscore can mask a credential prefix from
 // word-boundary checks, so check the suffixes too.
@@ -133,14 +192,14 @@ impl Anki {
         ensure!(self.capture_allowed(), "Automatic capture is disabled");
         ensure!(
             args.memories.is_empty() == args.skip_reason.is_some(),
-            INVALID_SKIP
+            InvalidCapture::SkipReason
         );
-        ensure!(args.memories.len() <= 4, "Too many memories");
+        ensure!(args.memories.len() <= 4, InvalidCapture::BatchSize);
         let focus = args.focus_ids.as_deref().unwrap_or_default();
-        ensure!(
-            focus.len() <= 8 && focus.iter().all(|id| valid_id(id)),
-            "Invalid focus IDs"
-        );
+        ensure!(focus.len() <= 8, InvalidCapture::FocusCount);
+        for (i, id) in focus.iter().enumerate() {
+            ensure!(valid_id(id), InvalidCapture::FocusId(i));
+        }
         let mut seen = std::collections::HashSet::new();
         args.focus_ids = args.focus_ids.filter(|ids| !ids.is_empty()).map(|mut ids| {
             ids.retain(|id| seen.insert(id.clone()));
@@ -162,26 +221,35 @@ impl Anki {
             }
             return Ok(serde_json::to_value(Receipt::default())?);
         }
-        for memory in &mut args.memories {
+        for (i, memory) in args.memories.iter_mut().enumerate() {
             memory.title = memory.title.trim().to_owned();
             memory.content = memory.content.trim().to_owned();
             anki_domain::validate_capture(&memory.title, &memory.content).map_err(|_| {
-                anyhow::anyhow!("Capture requires short, non-sensitive facts in your own words")
+                // The domain reports a combined error. Isolate the field only
+                // on failure, without duplicating its length or safety rules.
+                if anki_domain::validate_capture(&memory.title, "Text").is_err() {
+                    InvalidCapture::Title(i)
+                } else {
+                    InvalidCapture::Content(i)
+                }
             })?;
             let references = memory.references.as_deref().unwrap_or_default();
             ensure!(
                 references.is_empty() || !matches!(memory.kind, CaptureKind::Preference),
-                "Shared preferences cannot reference project files"
+                InvalidCapture::PreferenceReferences(i)
             );
-            anki_domain::validate_capture_metadata(
-                memory.tags.as_deref().unwrap_or_default(),
-                references,
-                match memory.importance {
-                    Some(CaptureImportance::High) => anki_domain::Importance::High,
-                    _ => anki_domain::Importance::Normal,
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("Invalid capture metadata"))?;
+            let tags = memory.tags.as_deref().unwrap_or_default();
+            let importance = match memory.importance {
+                Some(CaptureImportance::High) => anki_domain::Importance::High,
+                _ => anki_domain::Importance::Normal,
+            };
+            anki_domain::validate_capture_metadata(tags, references, importance).map_err(|_| {
+                if anki_domain::validate_capture_metadata(tags, &[], importance).is_err() {
+                    InvalidCapture::Tags(i)
+                } else {
+                    InvalidCapture::References(i)
+                }
+            })?;
         }
         // Bind the normalized user input and hint IDs, never the transient
         // checkout. The review pins generated evidence separately for retries.
